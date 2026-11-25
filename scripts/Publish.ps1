@@ -12,6 +12,7 @@ $zip = Join-Path $artifacts "Annotate-to-Agent-v1.0.0-$Runtime.zip"
 & $DotNet publish (Join-Path $root 'src/AnnotateToAgent') -c Release -r $Runtime --self-contained -o $publish --nologo
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed ($LASTEXITCODE)." }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Install-Shortcuts.ps1') -Destination $publish
+Copy-Item -LiteralPath (Join-Path $root 'INSTALL-SURFACE.md') -Destination $publish
 Copy-Item -LiteralPath (Join-Path $root 'README.md') -Destination $publish
 Copy-Item -LiteralPath (Join-Path $root 'docs') -Destination $publish -Recurse -Force
 Compress-Archive -Path (Join-Path $publish '*') -DestinationPath $zip -Force
