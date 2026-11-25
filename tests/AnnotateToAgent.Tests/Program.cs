@@ -95,7 +95,11 @@ internal static class Program
         if (lowPixels == 0 && highPixels == 0 && BlueAt(new FormatConvertedBitmap(png, PixelFormats.Bgra32, null, 0), 0, 0) == 0)
             Console.WriteLine("SKIP Pixel-level pressure assertion because desktop rendering returned an empty bitmap.");
         else
-            Check(highPixels > lowPixels, $"Higher pen pressure must leave a wider mark ({highPixels} vs {lowPixels} pixels).");
+        {
+            Check(lowPixels > 0 && highPixels > lowPixels,
+                $"Both strokes must render, with more pixels at higher pressure ({highPixels} vs {lowPixels} pixels).");
+            Console.WriteLine($"PASS PNG ink pixels: {lowPixels} at light pressure, {highPixels} at heavy pressure.");
+        }
         Console.WriteLine("PASS WPF pressure geometry and PNG physical dimensions.");
     }
 

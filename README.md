@@ -4,6 +4,8 @@ Freeze a Windows desktop, select a region, draw on it with Windows Ink, and send
 
 ## Install on JIMINSFP7 or another Windows PC
 
+For the complete setup and a two-minute check, see [Install on Surface](INSTALL-SURFACE.md).
+
 1. Extract `Annotate-to-Agent-v1.0.0-win-x64.zip` to a permanent folder you own, such as `%LOCALAPPDATA%\Programs\Annotate-to-Agent`. Use x64 on JIMINSFP7 and other Intel or AMD PCs. Use the `win-arm64` ZIP on ARM64 PCs. Both packages include the .NET desktop runtime.
 2. Run `Annotate-to-Agent.exe` to capture immediately. Cancel with **Esc**. The app stays in the tray. Press **Ctrl+Shift+F12** or double-click the tray icon to capture again. Windows snipping shortcuts retain their normal behavior.
 3. To put the app in Start and make the hotkey available after sign-in, run the included script from the extracted folder with `powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-Shortcuts.ps1 -StartAtSignIn`. Omit `-StartAtSignIn` to create only the Start menu entry. To install the shortcuts without running the script, create a user Start menu shortcut to the executable and an optional shortcut with `--resident` in `shell:startup`.
