@@ -15,6 +15,10 @@ internal static class Entry
     [STAThread]
     private static int Main(string[] args)
     {
+        AppContext.SetSwitch("Switch.System.Windows.Input.Stylus.EnablePointerSupport", true);
+        if (args.Length == 2 && args[0] is "--image" or "--project")
+            return OpenReview(args[0], args[1]);
+
         using var instance = new Mutex(true, InstanceName, out var first);
         if (!first)
         {
@@ -27,7 +31,6 @@ internal static class Entry
             return 0;
         }
 
-        AppContext.SetSwitch("Switch.System.Windows.Input.Stylus.EnablePointerSupport", true);
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         var dispatcher = app.Dispatcher;
         using var messages = new HwndSource(new HwndSourceParameters(InputWindow)
@@ -108,6 +111,29 @@ internal static class Entry
         {
             sweep.Stop();
             if (registered) UnregisterHotKey(messages.Handle, 1);
+        }
+    }
+
+    private static int OpenReview(string mode, string path)
+    {
+        var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
+        using var destinations = new Destinations();
+        try
+        {
+            var source = mode == "--project"
+                ? ReviewProject.Load(path).Fetch().GetAwaiter().GetResult()
+                : ReviewSource.Open(path);
+            var editor = new Editor(source.Image, new AnnotationStore(AppPaths.Images), destinations,
+                review: source);
+            return app.Run(editor);
+        }
+        catch (Exception ex) when (ex is DeliveryException or IOException or UnauthorizedAccessException
+            or ArgumentException or NotSupportedException or FormatException or System.Text.Json.JsonException
+            or System.ComponentModel.Win32Exception)
+        {
+            var message = ex is DeliveryException ? ex.Message : "Could not open the image for review.";
+            MessageBox.Show(message, "Open in Annotate", MessageBoxButton.OK, MessageBoxImage.Error);
+            return 1;
         }
     }
 

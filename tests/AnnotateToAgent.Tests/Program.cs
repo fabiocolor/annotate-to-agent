@@ -24,6 +24,11 @@ internal static class Program
         var folder = Path.Combine(Path.GetTempPath(), $"annotate-test-{Guid.NewGuid():N}");
         try
         {
+            if (args.Length == 3 && args[0] == "--image-review")
+            {
+                ReviewUi(args[1], args[2]);
+                return 0;
+            }
             Capture();
             Ink();
             using var destinations = new Destinations();
@@ -45,6 +50,51 @@ internal static class Program
                 foreach (var path in Directory.EnumerateFiles(folder)) File.Delete(path);
                 Directory.Delete(folder);
             }
+        }
+    }
+
+    private static void ReviewUi(string config, string expectedSha256)
+    {
+        const string notes = "Surface verification only — retain green, revise red.";
+        var project = ReviewProject.Load(config);
+        var source = project.Fetch().GetAwaiter().GetResult();
+        Check(source.Sha256 == expectedSha256, "The shortcut fetched the wrong source bytes.");
+        using var destinations = new Destinations();
+        var editor = new Editor(source.Image, new AnnotationStore("unused"), destinations, review: source)
+        {
+            ShowActivated = false,
+            ShowInTaskbar = false,
+            Opacity = 0
+        };
+        try
+        {
+            editor.Show();
+            PumpUntil(() => editor.IsLoaded);
+            Click(editor.ZoomButton);
+            Check(editor.ImageScroll.HorizontalScrollBarVisibility == ScrollBarVisibility.Auto,
+                "Zoom should allow scrolling the native-resolution canvas.");
+            Click(editor.ZoomButton);
+            editor.RequestBox.Text = notes;
+            foreach (var (color, y) in new[] { (Colors.Red, 40), (Colors.LimeGreen, 70) })
+            {
+                var attributes = new DrawingAttributes { Color = color, Width = 12, Height = 12 };
+                editor.Markup.Strokes.Add(new Stroke(
+                    new StylusPointCollection([new StylusPoint(30, y), new StylusPoint(100, y)]), attributes));
+            }
+            Click(editor.ChooseButton);
+            PumpUntil(() => editor.ChooseButton.IsEnabled, TimeSpan.FromSeconds(45));
+            Check(editor.Status.Text == $"Saved on {project.Host} and this PC.", editor.Status.Text);
+            Console.WriteLine("PASS Fetch, image editor zoom, red and green ink, Unicode notes and SFTP save.");
+            Click(editor.ChooseButton);
+            PumpUntil(() => editor.ChooseButton.IsEnabled, TimeSpan.FromSeconds(45));
+            Check(editor.Status.Text == $"Saved on {project.Host} and this PC.", editor.Status.Text);
+            Console.WriteLine("PASS Save retry after a completed upload.");
+        }
+        finally
+        {
+            editor.Markup.Strokes.Clear();
+            editor.RequestBox.Clear();
+            editor.Close();
         }
     }
 
@@ -306,12 +356,15 @@ internal static class Program
         finally { Environment.SetEnvironmentVariable("ANNOTATE_SECRET_EXE", previous); }
     }
 
-    private static void PumpUntil(Func<bool> done)
+    private static void PumpUntil(Func<bool> done, TimeSpan? timeout = null)
     {
         var frame = new DispatcherFrame();
         var clock = System.Diagnostics.Stopwatch.StartNew();
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(15) };
-        timer.Tick += (_, _) => { if (done() || clock.Elapsed > TimeSpan.FromSeconds(5)) frame.Continue = false; };
+        timer.Tick += (_, _) =>
+        {
+            if (done() || clock.Elapsed > (timeout ?? TimeSpan.FromSeconds(5))) frame.Continue = false;
+        };
         timer.Start();
         Dispatcher.PushFrame(frame);
         timer.Stop();

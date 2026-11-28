@@ -16,19 +16,22 @@ public partial class Editor : Window
     private readonly AnnotationStore store;
     private readonly Destinations destinations;
     private readonly Func<Draft, string, Task> sendNewThread;
+    private readonly ReviewSource? review;
     private readonly Stack<(StrokeCollection Added, StrokeCollection Removed)> undo = new();
     private Draft? draft;
+    private ReviewExport? reviewExport;
     private bool undoing;
     private bool busy;
     private bool delivered;
 
     internal Editor(BitmapSource image, AnnotationStore store, Destinations destinations,
-        Func<Draft, string, Task>? sendNewThread = null)
+        Func<Draft, string, Task>? sendNewThread = null, ReviewSource? review = null)
     {
         this.image = image;
         this.store = store;
         this.destinations = destinations;
         this.sendNewThread = sendNewThread ?? destinations.NewThread;
+        this.review = review;
         InitializeComponent();
         Screenshot.Source = image;
         ImageLayer.Width = image.PixelWidth;
@@ -48,6 +51,12 @@ public partial class Editor : Window
         Loaded += (_, _) => Dispatcher.BeginInvoke(() => Keyboard.Focus(RequestBox));
         RequestBox.TextChanged += (_, _) => InvalidateDraft();
         SetStatus("Draw on the image and dictate with Ctrl+Win.");
+        if (review is not null)
+        {
+            Title = $"Annotate-to-Agent — {review.Name}";
+            ChooseButton.Content = "Save review";
+            ZoomButton.Visibility = Visibility.Visible;
+        }
     }
 
     private void SetInkColor(object sender, SelectionChangedEventArgs e)
@@ -55,7 +64,7 @@ public partial class Editor : Window
         if (Markup is null) return;
         Markup.DefaultDrawingAttributes.Color = InkColor.SelectedIndex switch
         {
-            1 => Colors.Yellow, 2 => Colors.White, 3 => Colors.Black, _ => Colors.Red
+            1 => Colors.Yellow, 2 => Colors.White, 3 => Colors.Black, 4 => Colors.LimeGreen, _ => Colors.Red
         };
     }
 
@@ -82,8 +91,42 @@ public partial class Editor : Window
         }
     }
 
-    private void Choose(object sender, RoutedEventArgs e)
+    private void ToggleZoom(object sender, RoutedEventArgs e)
     {
+        var fit = ImageScroll.HorizontalScrollBarVisibility == ScrollBarVisibility.Auto;
+        var scrollbars = fit ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto;
+        ImageScroll.HorizontalScrollBarVisibility = scrollbars;
+        ImageScroll.VerticalScrollBarVisibility = scrollbars;
+        ZoomButton.Content = fit ? "Zoom in" : "Fit image";
+    }
+
+    private async void Choose(object sender, RoutedEventArgs e)
+    {
+        if (review is not null)
+        {
+            if (Markup.Strokes.Count == 0 && string.IsNullOrWhiteSpace(RequestBox.Text))
+            {
+                SetStatus("Draw a mark or add a note first.", true);
+                return;
+            }
+            await Run(async () =>
+            {
+                reviewExport ??= ReviewExport.Save(review, RequestBox.Text, Encode);
+                if (review.Project is { } project)
+                {
+                    SetStatus("Sending saved review…");
+                    await project.Deliver(reviewExport);
+                    SetStatus($"Saved on {project.Host} and this PC.");
+                }
+                else
+                {
+                    SetStatus($"Saved in {reviewExport.Folder}");
+                }
+                delivered = true;
+            });
+            return;
+        }
+
         Picker.Visibility = Visibility.Visible;
         ChooseButton.IsEnabled = false;
         Existing.Focus();
@@ -198,12 +241,19 @@ public partial class Editor : Window
     {
         // A timed-out webhook might already have queued the former image. Keep its original locator until expiry.
         draft = null;
+        if (review is not null)
+        {
+            reviewExport = null;
+            delivered = false;
+            SetStatus("Draw on the image and dictate with Ctrl+Win.");
+        }
     }
 
     private async Task Run(Func<Task> operation)
     {
         if (busy) return;
         busy = true;
+        ChooseButton.IsEnabled = false;
         Picker.IsEnabled = false;
         RequestBox.IsReadOnly = true;
         Markup.IsEnabled = false;
@@ -221,6 +271,7 @@ public partial class Editor : Window
         finally
         {
             busy = false;
+            ChooseButton.IsEnabled = Picker.Visibility != Visibility.Visible;
             Picker.IsEnabled = true;
             RequestBox.IsReadOnly = false;
             Markup.IsEnabled = true;
