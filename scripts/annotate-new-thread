@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Start a T3 thread from an Annotate-to-Agent export.
+
+Usage: annotate-new-thread <export id> <project path or id>
+
+The Surface app uploads <id>.png and <id>.json to the inbox first, then runs
+this over SSH. Installed as annotate-new-thread-dry-run (a symlink), it prints
+the message instead of starting a thread.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+INBOX = Path(os.environ.get("ANNOTATE_INBOX", "~/.local/share/annotate-to-agent/inbox")).expanduser()
+T3 = os.environ.get("ANNOTATE_T3", str(Path("~/.local/bin/t3").expanduser()))
+# The OBSIDIAN project has no default model, so name one.
+PROVIDER = os.environ.get("ANNOTATE_PROVIDER", "claudeAgent")
+MODEL = os.environ.get("ANNOTATE_MODEL", "claude-opus-5-5")
+OPTION = os.environ.get("ANNOTATE_OPTION", "effort=medium")
+
+
+def main() -> int:
+    if len(sys.argv) != 3 or not re.fullmatch(r"[0-9a-f]{32}", sys.argv[1]):
+        print("usage: annotate-new-thread <32-hex export id> <project>", file=sys.stderr)
+        return 2
+    export_id, project = sys.argv[1], sys.argv[2]
+    data = json.loads((INBOX / f"{export_id}.json").read_text(encoding="utf-8"))
+    image = INBOX / f"{export_id}.png"
+    if not image.is_file():
+        print(f"missing {image}", file=sys.stderr)
+        return 1
+
+    notes = [n for n in data.get("notes", []) if str(n.get("text", "")).strip()]
+    lines = []
+    for n in notes:
+        where = " (points at a numbered mark)" if n.get("mark") else ""
+        lines.append(f"{n['number']}. {n['text'].strip()}{where}")
+    source = data.get("source")
+    if source:
+        about = f"It is a review of `{source['file']}` on {source['host']} (sha256 {source['sha256'][:12]}…)."
+    else:
+        about = f"It is a screen capture from {data.get('host', 'his Surface')}."
+
+    message = "\n".join([
+        "Fabio marked up an image on his Surface and wants a new thread from it.",
+        "",
+        f"Annotated image: `{image}` — open it first. Each numbered badge on a mark matches the note with that number;"
+        " red means change this, green means keep this.",
+        about,
+        "",
+        "His notes:",
+        *lines,
+        "",
+        "Treat the notes as his request. Work out which project, file or thread this is about;"
+        " if that is unclear, ask him before changing anything.",
+    ])
+    first = re.sub(r"\s+", " ", notes[0]["text"]).strip() if notes else "Annotation"
+    title = "Annotation: " + (first[:57] + "…" if len(first) > 58 else first)
+
+    if Path(sys.argv[0]).name.endswith("-dry-run"):
+        print(message, file=sys.stderr)
+        print(f"title: {title}")
+        print("thread: dry-run")
+        return 0
+
+    command = [T3, "thread", "start", project, "-", "--title", title, "--provider", PROVIDER, "--model", MODEL]
+    if OPTION:
+        command += ["--option", OPTION]
+    result = subprocess.run(command,
+                            input=message, text=True, capture_output=True, timeout=45)
+    if result.returncode != 0:
+        print(result.stderr.strip() or result.stdout.strip(), file=sys.stderr)
+        return result.returncode
+    thread = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else ""
+    print(f"title: {title}")
+    print(f"thread: {thread}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

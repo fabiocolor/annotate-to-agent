@@ -12,17 +12,11 @@
 
 ### Map the Surface Pen
 
-1. If needed, pair the pen under **Settings → Bluetooth & devices → Add device**. On compatible Surface Pens, hold the top button until the LED flashes.
-2. Open **Settings → Bluetooth & devices → Pen & Windows Ink**. Under **Pen shortcuts**, choose a top-button action such as **Press and hold** or **Double-click** if your pen offers it.
-3. Choose **Open an app** and select **Annotate-to-Agent** from the list, or choose **Launch a classic app** and browse to the extracted `Annotate-to-Agent.exe`. Use an action you can reassign. If Windows offers no app action for the pen, use **Ctrl+Shift+F12** or double-click the tray icon.
+Run `powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-PenButton.ps1` from the installed folder. It maps the top-button **double-click** to Annotate-to-Agent and leaves single click alone (on JIMINSFP7, single click toggles Wispr dictation). It backs up the previous pen settings to `%LOCALAPPDATA%\AnnotateToAgent`.
 
-[Microsoft Surface Pen instructions](https://support.microsoft.com/en-au/surface/accessories/pen/how-to-use-your-surface-pen)
+### Quick check
 
-### Run a quick self-test
-
-1. Show a window or page you can safely capture. With the app in the tray, press **Ctrl+Shift+F12**. The screen should freeze and dim. Press **Esc**, then try your mapped pen button. Drag a small rectangle and confirm the editor shows the region you selected.
-2. Draw one light stroke and one firm stroke with the pen. The firm stroke should be wider. Use **Undo ink** to remove it, then use the inverted eraser on a compatible pen or choose **Erase**. Confirm **Undo ink** restores the erased stroke.
-3. With Wispr Flow running and signed in, tap **Message** so you can see the caret. Hold **Ctrl+Win** (or your configured push-to-talk shortcut), say “Check the edge of this frame,” then release both keys. Check that the text appears in **Message**. Open the Flow tray icon’s **Shortcuts** menu if you need to check your binding.
-4. Close the editor and discard the test draft. The self-test requires no T3 connection and sends nothing.
-
-[Wispr Flow dictation instructions](https://docs.wisprflow.ai/articles/6409258247-starting-your-first-dictation)
+1. Double-click the pen's top button. The screen should freeze with the toolbar at the top.
+2. Draw a red circle, then press and hold the pen still nearby. A note numbered 1 should open with a dashed line to the circle.
+3. Single-click the top button and say a sentence. Wispr should type it into the note.
+4. Tap **Copy** and paste into a T3 composer, or tap **New thread** and check that a thread called "Annotation: …" appears on JIMINU.
