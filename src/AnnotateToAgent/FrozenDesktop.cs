@@ -14,7 +14,9 @@ internal sealed class FrozenDesktop(IReadOnlyList<FrozenMonitor> monitors)
 {
     internal IReadOnlyList<FrozenMonitor> Monitors { get; } = monitors;
 
-    internal static FrozenDesktop Capture() => new(Forms.Screen.AllScreens.Select(screen =>
+    internal static FrozenDesktop Capture() => new(Forms.Screen.AllScreens.Select(CaptureScreen).ToArray());
+
+    internal static FrozenMonitor CaptureScreen(Forms.Screen screen)
     {
         var bounds = screen.Bounds;
         using var bitmap = new Bitmap(bounds.Width, bounds.Height, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
@@ -48,7 +50,7 @@ internal sealed class FrozenDesktop(IReadOnlyList<FrozenMonitor> monitors)
             return new FrozenMonitor(new Int32Rect(bounds.X, bounds.Y, bounds.Width, bounds.Height), image);
         }
         finally { bitmap.UnlockBits(data); }
-    }).ToArray());
+    }
 
     internal static Int32Rect Between((int X, int Y) start, (int X, int Y) end) =>
         new(Math.Min(start.X, end.X), Math.Min(start.Y, end.Y),

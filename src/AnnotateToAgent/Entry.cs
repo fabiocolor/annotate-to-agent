@@ -45,9 +45,7 @@ internal static class Entry
         };
 
         Editor? editor = null;
-        RegionPicker? picker = null;
-        var store = new AnnotationStore(AppPaths.Images);
-        using var destinations = new Destinations();
+        var handoff = Handoff.Load();
         void Capture()
         {
             if (editor is not null)
@@ -55,27 +53,20 @@ internal static class Entry
                 editor.Activate();
                 return;
             }
-            if (picker is not null) return;
-
             try
             {
-                picker = new RegionPicker(FrozenDesktop.Capture(), image =>
-                {
-                    picker = null;
-                    if (image is null) return;
-                    editor = new Editor(image, store, destinations);
-                    editor.Closed += (_, _) => editor = null;
-                    editor.Show();
-                    editor.Activate();
-                });
-                picker.Show();
+                var screen = Forms.Screen.FromPoint(Forms.Cursor.Position);
+                var frozen = FrozenDesktop.CaptureScreen(screen);
+                editor = new Editor(frozen.Image, handoff, frozen.Bounds);
+                editor.Closed += (_, _) => editor = null;
+                editor.Show();
+                editor.Activate();
             }
             catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException
                 or ExternalException or ArgumentException)
             {
-                picker?.Dispose();
-                picker = null;
-                MessageBox.Show("Windows could not freeze this desktop. Try again from an unlocked desktop.",
+                editor = null;
+                MessageBox.Show("Windows could not capture this screen. Try again from an unlocked desktop.",
                     "Annotate-to-Agent", MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
@@ -93,23 +84,17 @@ internal static class Entry
         {
             editor?.Close();
             if (editor is not null) return;
-            picker?.Dispose();
             app.Shutdown();
         });
         tray.DoubleClick += (_, _) => Capture();
         if (!registered)
             tray.ShowBalloonTip(5000, "Annotate-to-Agent",
-                "Ctrl+Shift+F12 is in use. Use the tray icon or pen shortcut.", Forms.ToolTipIcon.Warning);
+                "Ctrl+Shift+F12 is in use. Use the tray icon or pen button.", Forms.ToolTipIcon.Warning);
 
-        var sweep = new DispatcherTimer { Interval = TimeSpan.FromMinutes(1) };
-        sweep.Tick += (_, _) => store.Sweep();
-        store.Sweep();
-        sweep.Start();
         if (!args.Contains("--resident")) dispatcher.BeginInvoke(Capture);
         try { return app.Run(); }
         finally
         {
-            sweep.Stop();
             if (registered) UnregisterHotKey(messages.Handle, 1);
         }
     }
@@ -117,14 +102,14 @@ internal static class Entry
     private static int OpenReview(string mode, string path)
     {
         var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
-        using var destinations = new Destinations();
         try
         {
             var source = mode == "--project"
                 ? ReviewProject.Load(path).Fetch().GetAwaiter().GetResult()
                 : ReviewSource.Open(path);
-            var editor = new Editor(source.Image, new AnnotationStore(AppPaths.Images), destinations,
-                review: source);
+            var screen = Forms.Screen.FromPoint(Forms.Cursor.Position).Bounds;
+            var editor = new Editor(source.Image, Handoff.Load(),
+                new Int32Rect(screen.X, screen.Y, screen.Width, screen.Height), source);
             return app.Run(editor);
         }
         catch (Exception ex) when (ex is DeliveryException or IOException or UnauthorizedAccessException
