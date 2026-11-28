@@ -22,6 +22,30 @@ To stop the app, choose **Exit** from its tray menu. To uninstall, remove your s
 
 [Microsoft Surface Pen instructions](https://support.microsoft.com/en-au/surface/accessories/pen/how-to-use-your-surface-pen) · [Windows pen shortcut settings](https://support.microsoft.com/en-gb/windows/hardware/input-devices/use-a-pen-with-windows)
 
+## Review an image file
+
+Open a PNG or JPEG with `Annotate-to-Agent.exe --image "<image path>"`. Draw with the pen,
+choose a color, and tap **Message** to dictate through Wispr Flow. **Save review** stores
+the marked PNG and notes JSON under `%LOCALAPPDATA%\AnnotateToAgent\reviews`. The JSON
+records the source filename, SHA-256 and pixel dimensions.
+
+For a result file updated in place on a private SSH host, run the installer from the
+extracted package:
+
+```powershell
+.\Install-ImageReview.ps1 -Name 'AMIA poster' -SshHost jiminu `
+    -SourcePath '/path/to/poster-preview.png' -ReviewFolder '/path/to/private/reviews'
+```
+
+It adds **Open in Annotate - AMIA poster** to the desktop and Start. The shortcut
+loads the latest file each time. **Save review** keeps a local copy and uploads the
+PNG and JSON using the existing Windows OpenSSH configuration. The destination
+folder must already exist, and OpenSSH must be able to connect noninteractively
+using a trusted host key. Readers can use the JSON file as the receipt that both
+files are ready. Tap **Save review** again to retry a failed upload while the
+editor is open. The installer also adds **Send to → Open in Annotate** for individual
+local images in File Explorer.
+
 ## Send destinations
 
 **Existing T3 thread.** With T3 Code running, the app uses the loopback server port from `T3CODE_HOME\userdata\server-runtime.json` or `%USERPROFILE%\.t3\userdata\server-runtime.json`, with port 3773 as fallback. To use another reachable T3 server, set the per-user `ANNOTATE_T3_URL` to its HTTPS origin and restart the app. The thread picker lists up to 30 recent active threads from that server.

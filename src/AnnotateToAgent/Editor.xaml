@@ -27,7 +27,9 @@
                 <ComboBoxItem>Yellow</ComboBoxItem>
                 <ComboBoxItem>White</ComboBoxItem>
                 <ComboBoxItem>Black</ComboBoxItem>
+                <ComboBoxItem>Green</ComboBoxItem>
             </ComboBox>
+            <Button x:Name="ZoomButton" Click="ToggleZoom" Margin="8,0,0,0" Visibility="Collapsed">Zoom in</Button>
         </StackPanel>
         <StackPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
             <Label Target="{Binding ElementName=RequestBox}" Foreground="#F3F4F6" Padding="0,0,0,4">Message</Label>
@@ -56,13 +58,16 @@
             </StackPanel>
         </StackPanel>
         <Border Background="#242830" BorderBrush="#434955" BorderThickness="1" Padding="8" ClipToBounds="True">
-            <Viewbox Stretch="Uniform" StretchDirection="DownOnly">
+            <ScrollViewer x:Name="ImageScroll" HorizontalScrollBarVisibility="Disabled"
+                          VerticalScrollBarVisibility="Disabled">
+              <Viewbox Stretch="Uniform" StretchDirection="DownOnly">
                 <Grid x:Name="ImageLayer" ClipToBounds="True">
                     <Image x:Name="Screenshot" Stretch="Fill" IsHitTestVisible="False"/>
                     <InkCanvas x:Name="Markup" Background="Transparent" Focusable="False"
                                EditingModeInverted="EraseByStroke"/>
                 </Grid>
-            </Viewbox>
+              </Viewbox>
+            </ScrollViewer>
         </Border>
     </DockPanel>
 </Window>
