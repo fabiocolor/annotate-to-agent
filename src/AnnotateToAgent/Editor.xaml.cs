@@ -515,11 +515,12 @@ public partial class Editor : Window
         await Run(async () =>
         {
             var export = Export.Save(review, image, NoteRecords(), RenderPng());
+            Outbox.Enqueue(handoff, export, NoteRecords(), review);
+            exported = true; // saved durably; delivery continues in the background if this attempt cannot finish
             SetStatus("Sending to @bot…");
-            var result = await handoff.SendToBot(export, NoteRecords(), review);
-            exported = true;
-            SetStatus(result);
-            CloseSoon(TimeSpan.FromSeconds(2.5));
+            var (result, message) = await Outbox.TrySend(export.Folder);
+            SetStatus(message, result == SendResult.Failed);
+            if (result != SendResult.Failed) CloseSoon(TimeSpan.FromSeconds(result == SendResult.Sent ? 2.5 : 4));
         });
     }
 
