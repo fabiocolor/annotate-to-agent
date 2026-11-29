@@ -24,6 +24,7 @@ internal sealed class Note
     internal required TextBox Text { get; init; }
     internal required TextBlock Number { get; init; }
     internal required FrameworkElement Controls { get; init; }
+    internal required FrameworkElement Grip { get; init; }
     internal required Line Leader { get; init; }
     internal required Border Badge { get; init; }
     internal required TextBlock BadgeNumber { get; init; }
@@ -52,6 +53,7 @@ public partial class Editor : Window
     private bool barrelDown;
     private bool suppress;
     private bool noteArmed;
+    private bool handMode;
     private bool busy;
     private bool exported;
 
@@ -93,6 +95,7 @@ public partial class Editor : Window
         KeyDown += (_, e) =>
         {
             if (e.Key != Key.Escape) return;
+            if (handMode) { ExitHand(); SetStatus(Hint); }
             if (noteArmed) { Disarm(); SetStatus(Hint); }
             else Close();
             e.Handled = true;
@@ -121,14 +124,25 @@ public partial class Editor : Window
     private void SetInk(object sender, RoutedEventArgs e)
     {
         if (Markup is null) return;
+        if (handMode) { ExitHand(); SetStatus(Hint); }
         Markup.DefaultDrawingAttributes.Color = ((RadioButton)sender).Background is SolidColorBrush brush
             ? brush.Color : Colors.Red;
         if (Markup.EditingMode != InkCanvasEditingMode.Ink && !noteArmed) ToggleMode(sender, e);
     }
 
+    // Tapping a colour always means "draw", even the colour that is already selected
+    // (which raises Click but not Checked).
+    private void SwatchClicked(object sender, RoutedEventArgs e)
+    {
+        Disarm();
+        if (handMode) { ExitHand(); SetStatus(Hint); }
+        if (Markup.EditingMode == InkCanvasEditingMode.EraseByStroke) ToggleMode(sender, e);
+    }
+
     private void ToggleMode(object sender, RoutedEventArgs e)
     {
         Disarm();
+        ExitHand();
         var erasing = Markup.EditingMode == InkCanvasEditingMode.EraseByStroke;
         Markup.EditingMode = erasing ? InkCanvasEditingMode.Ink : InkCanvasEditingMode.EraseByStroke;
         ModeButton.Content = erasing ? "Erase" : "Draw";
@@ -203,9 +217,35 @@ public partial class Editor : Window
 
     // ---------- notes ----------
 
+    // Hand tool: the pen stops drawing and drags notes from anywhere on them, text included.
+    private void ToggleHand(object sender, RoutedEventArgs e)
+    {
+        if (handMode) { ExitHand(); SetStatus(Hint); return; }
+        Disarm();
+        handMode = true;
+        Markup.EditingMode = InkCanvasEditingMode.None;
+        foreach (var note in notes) note.Text.IsHitTestVisible = false;
+        Keyboard.ClearFocus();
+        HandButton.Background = new SolidColorBrush(Color.FromRgb(0x3A, 0x6E, 0xF0));
+        SetStatus("Drag any note to move it. Tap ✋ Move again, or pick a colour, to draw.");
+    }
+
+    internal bool HandMode => handMode;
+
+    private void ExitHand()
+    {
+        if (!handMode) return;
+        handMode = false;
+        foreach (var note in notes) note.Text.IsHitTestVisible = true;
+        Markup.EditingMode = ModeButton.Content as string == "Draw"
+            ? InkCanvasEditingMode.EraseByStroke : InkCanvasEditingMode.Ink;
+        HandButton.ClearValue(BackgroundProperty);
+    }
+
     private void ArmNote(object sender, RoutedEventArgs e)
     {
         if (noteArmed) { Disarm(); SetStatus(Hint); return; }
+        ExitHand();
         noteArmed = true;
         Markup.EditingMode = InkCanvasEditingMode.None;
         NoteButton.Background = new SolidColorBrush(Color.FromRgb(0x3A, 0x6E, 0xF0));
@@ -268,14 +308,24 @@ public partial class Editor : Window
         var write = SmallButton("✎", "Write by hand");
         var remove = SmallButton("✕", "Delete note");
         var controls = new StackPanel { Orientation = Orientation.Horizontal, Children = { write, remove } };
-        var header = new DockPanel { Background = Brushes.Transparent, Cursor = Cursors.SizeAll, Margin = new Thickness(0, 0, 0, 4) };
+        var header = new DockPanel { Background = Brushes.Transparent, Cursor = Cursors.SizeAll,
+            MinHeight = 40, Margin = new Thickness(0, 0, 0, 4), ToolTip = "Drag to move" };
         DockPanel.SetDock(controls, Dock.Right);
         header.Children.Add(controls);
-        header.Children.Add(new Border
+        var numberDisc = new Border
         {
             Width = 28, Height = 28, CornerRadius = new CornerRadius(14), Background = brush,
-            HorizontalAlignment = HorizontalAlignment.Left, Child = number
-        });
+            VerticalAlignment = VerticalAlignment.Center, Child = number
+        };
+        DockPanel.SetDock(numberDisc, Dock.Left);
+        header.Children.Add(numberDisc);
+        // A wide grip so the pen has an obvious place to grab.
+        var grip = new TextBlock
+        {
+            Text = "⠿⠿⠿", FontSize = 20, Foreground = new SolidColorBrush(Color.FromRgb(0x9A, 0xA0, 0xAA)),
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+        };
+        header.Children.Add(grip);
         var text = new TextBox
         {
             AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 48, FontSize = 16,
@@ -302,7 +352,7 @@ public partial class Editor : Window
 
         var note = new Note
         {
-            Strokes = strokes, Color = color, Box = box, Text = text, Number = number, Controls = controls,
+            Strokes = strokes, Color = color, Box = box, Text = text, Number = number, Controls = controls, Grip = grip,
             Leader = leader, Badge = badge, BadgeNumber = badgeNumber, Position = at
         };
         NotesLayer.Children.Insert(0, leader);
@@ -314,7 +364,8 @@ public partial class Editor : Window
         remove.Click += (_, _) => RemoveNote(note);
         box.SizeChanged += (_, _) => UpdateNote(note);
         text.TextChanged += (_, _) => exported = false;
-        Drag(header, note);
+        text.IsHitTestVisible = !handMode;
+        Drag(box, header, note);
         Renumber();
         UpdateNote(note);
         Dispatcher.BeginInvoke(DispatcherPriority.Input, () => { text.Focus(); Keyboard.Focus(text); });
@@ -332,31 +383,66 @@ public partial class Editor : Window
     private static void AutomationProperties_SetName(DependencyObject element, string name) =>
         System.Windows.Automation.AutomationProperties.SetName(element, name);
 
-    private void Drag(FrameworkElement handle, Note note)
+    // Notes move by their header grip, or from anywhere on them while the hand tool is on.
+    // Pen input is handled as stylus events (no wait for mouse promotion, and the ink layer never sees it).
+    private void Drag(FrameworkElement box, FrameworkElement header, Note note)
     {
         Point? start = null;
         var origin = note.Position;
-        handle.MouseLeftButtonDown += (_, e) =>
+        bool Grabbable(object source)
         {
-            if (e.OriginalSource is DependencyObject d && FindButton(d)) return;
-            start = e.GetPosition(NotesLayer);
-            origin = note.Position;
-            handle.CaptureMouse();
+            for (var d = source as DependencyObject; d is not null && d != box; d = VisualTreeHelper.GetParent(d))
+            {
+                if (d is Button) return false;
+                if (d == header) return true;
+            }
+            return handMode;
+        }
+        void Begin(Point at) { start = at; origin = note.Position; }
+        void Move(Point at)
+        {
+            if (start is not { } s) return;
+            note.Position = origin + (at - s);
+            UpdateNote(note);
+        }
+        void End()
+        {
+            if (start is not { } s) return;
+            start = null;
+            // The hand tool is one move at a time: after dragging a note, the pen draws again.
+            if (handMode && (note.Position - origin).Length > 4)
+            {
+                ExitHand();
+                SetStatus("Note moved. Back to drawing. Tap ✋ Move to move another.");
+            }
+        }
+
+        box.PreviewStylusDown += (_, e) =>
+        {
+            if (e.Inverted || !Grabbable(e.OriginalSource)) return;
+            Begin(e.GetPosition(NotesLayer));
+            box.CaptureStylus();
             e.Handled = true;
         };
-        handle.MouseMove += (_, e) =>
+        box.PreviewStylusMove += (_, e) => { if (start is not null && box.IsStylusCaptured) { Move(e.GetPosition(NotesLayer)); e.Handled = true; } };
+        box.PreviewStylusUp += (_, e) => { if (start is null) return; box.ReleaseStylusCapture(); End(); e.Handled = true; };
+        box.LostStylusCapture += (_, _) => End();
+        box.LostMouseCapture += (_, _) => End();
+
+        box.PreviewMouseLeftButtonDown += (_, e) =>
         {
-            if (start is not { } s || !handle.IsMouseCaptured) return;
-            note.Position = origin + (e.GetPosition(NotesLayer) - s);
-            UpdateNote(note);
+            if (e.StylusDevice is not null) { if (start is not null) e.Handled = true; return; }
+            if (!Grabbable(e.OriginalSource)) return;
+            Begin(e.GetPosition(NotesLayer));
+            box.CaptureMouse();
+            e.Handled = true;
         };
-        handle.MouseLeftButtonUp += (_, _) => { start = null; handle.ReleaseMouseCapture(); };
-        static bool FindButton(DependencyObject d)
+        box.PreviewMouseMove += (_, e) => { if (e.StylusDevice is null && start is not null && box.IsMouseCaptured) Move(e.GetPosition(NotesLayer)); };
+        box.PreviewMouseLeftButtonUp += (_, e) =>
         {
-            for (; d is not null; d = VisualTreeHelper.GetParent(d))
-                if (d is Button) return true;
-            return false;
-        }
+            if (e.StylusDevice is not null || start is null) return;
+            box.ReleaseMouseCapture(); End(); e.Handled = true;
+        };
     }
 
     private void RemoveNote(Note note)
@@ -452,7 +538,7 @@ public partial class Editor : Window
         Keyboard.ClearFocus();
         FocusManager.SetFocusedElement(this, this);
         var hidden = notes.Where(n => n.Text.Text.Trim().Length == 0).ToList();
-        foreach (var n in notes) n.Controls.Visibility = Visibility.Collapsed;
+        foreach (var n in notes) { n.Controls.Visibility = Visibility.Collapsed; n.Grip.Visibility = Visibility.Hidden; }
         foreach (var n in hidden) n.Box.Visibility = n.Leader.Visibility = Visibility.Hidden;
         try
         {
@@ -480,7 +566,7 @@ public partial class Editor : Window
         }
         finally
         {
-            foreach (var n in notes) n.Controls.Visibility = Visibility.Visible;
+            foreach (var n in notes) { n.Controls.Visibility = Visibility.Visible; n.Grip.Visibility = Visibility.Visible; }
             foreach (var n in hidden) n.Box.Visibility = Visibility.Visible;
             foreach (var n in notes) UpdateNote(n);
         }
