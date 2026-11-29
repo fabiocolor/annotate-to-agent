@@ -36,12 +36,15 @@ internal sealed record NoteMark(double X, double Y, double Width, double Height)
 public partial class Editor : Window
 {
     private static readonly TimeSpan HoldForNote = TimeSpan.FromMilliseconds(450);
+    // Strokes of one colour drawn within this gap of each other count as one mark.
+    private static readonly TimeSpan MarkGap = TimeSpan.FromSeconds(3);
     private readonly BitmapSource image;
     private readonly Handoff handoff;
     private readonly Int32Rect? placement;
     private readonly ReviewSource? review;
     private readonly Stack<(StrokeCollection Added, StrokeCollection Removed)> undo = new();
     private readonly List<Stroke> pending = [];
+    private readonly Dictionary<Stroke, long> drawnAt = [];
     private readonly List<Note> notes = [];
     private readonly ScaleTransform noteScale = new(1, 1);
     private double uiScale = 1;
@@ -138,6 +141,7 @@ public partial class Editor : Window
         UndoButton.IsEnabled = true;
         foreach (var stroke in e.Removed) pending.Remove(stroke);
         pending.AddRange(e.Added);
+        foreach (var stroke in e.Added) drawnAt[stroke] = Stopwatch.GetTimestamp();
         exported = false;
         foreach (var note in notes) UpdateNote(note);
     }
@@ -210,9 +214,29 @@ public partial class Editor : Window
         return false;
     }
 
+    // The note belongs to the mark drawn just before it: the last stroke plus the strokes of the
+    // same colour drawn right before it, not everything drawn since the previous note.
+    private List<Stroke> LastMark()
+    {
+        var live = pending.Where(Markup.Strokes.Contains).ToList();
+        if (live.Count == 0) return [];
+        var mark = new List<Stroke> { live[^1] };
+        for (var i = live.Count - 2; i >= 0; i--)
+        {
+            var stroke = live[i];
+            if (stroke.DrawingAttributes.Color != mark[0].DrawingAttributes.Color) break;
+            var gap = TimeSpan.FromSeconds((double)(Time(mark[0]) - Time(stroke)) / Stopwatch.Frequency);
+            if (gap > MarkGap) break;
+            mark.Insert(0, stroke);
+        }
+        return mark;
+    }
+
+    private long Time(Stroke stroke) => drawnAt.TryGetValue(stroke, out var at) ? at : 0;
+
     internal Note AddNote(Point at)
     {
-        var strokes = pending.Where(Markup.Strokes.Contains).ToList();
+        var strokes = LastMark();
         pending.Clear();
         var color = strokes.LastOrDefault()?.DrawingAttributes.Color ?? Markup.DefaultDrawingAttributes.Color;
         var brush = new SolidColorBrush(color);
