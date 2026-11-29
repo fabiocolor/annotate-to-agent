@@ -130,6 +130,15 @@ public partial class Editor : Window
         if (Markup.EditingMode != InkCanvasEditingMode.Ink && !noteArmed) ToggleMode(sender, e);
     }
 
+    // Tapping a colour always means "draw", even the colour that is already selected
+    // (which raises Click but not Checked).
+    private void SwatchClicked(object sender, RoutedEventArgs e)
+    {
+        Disarm();
+        if (handMode) { ExitHand(); SetStatus(Hint); }
+        if (Markup.EditingMode == InkCanvasEditingMode.EraseByStroke) ToggleMode(sender, e);
+    }
+
     private void ToggleMode(object sender, RoutedEventArgs e)
     {
         Disarm();
@@ -396,7 +405,17 @@ public partial class Editor : Window
             note.Position = origin + (at - s);
             UpdateNote(note);
         }
-        void End() { start = null; }
+        void End()
+        {
+            if (start is not { } s) return;
+            start = null;
+            // The hand tool is one move at a time: after dragging a note, the pen draws again.
+            if (handMode && (note.Position - origin).Length > 4)
+            {
+                ExitHand();
+                SetStatus("Note moved. Back to drawing. Tap ✋ Move to move another.");
+            }
+        }
 
         box.PreviewStylusDown += (_, e) =>
         {
@@ -406,7 +425,9 @@ public partial class Editor : Window
             e.Handled = true;
         };
         box.PreviewStylusMove += (_, e) => { if (start is not null && box.IsStylusCaptured) { Move(e.GetPosition(NotesLayer)); e.Handled = true; } };
-        box.PreviewStylusUp += (_, e) => { if (start is null) return; End(); box.ReleaseStylusCapture(); e.Handled = true; };
+        box.PreviewStylusUp += (_, e) => { if (start is null) return; box.ReleaseStylusCapture(); End(); e.Handled = true; };
+        box.LostStylusCapture += (_, _) => End();
+        box.LostMouseCapture += (_, _) => End();
 
         box.PreviewMouseLeftButtonDown += (_, e) =>
         {
@@ -420,7 +441,7 @@ public partial class Editor : Window
         box.PreviewMouseLeftButtonUp += (_, e) =>
         {
             if (e.StylusDevice is not null || start is null) return;
-            End(); box.ReleaseMouseCapture(); e.Handled = true;
+            box.ReleaseMouseCapture(); End(); e.Handled = true;
         };
     }
 
