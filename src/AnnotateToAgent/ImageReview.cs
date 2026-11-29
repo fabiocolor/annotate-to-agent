@@ -91,37 +91,144 @@ internal sealed record ReviewProject(string Host, string SourcePath, string Revi
         $"Saved on this PC in {export.Folder}. Tap Save review to retry sending to {Host}.");
 }
 
-/// <summary>Starts a new T3 thread on the agent host from an export.</summary>
-internal sealed record Handoff(string Host, string Inbox, string Command, string Project)
+/// <summary>Sends an annotation straight from this PC to T3 Bot (@bot), which decides where the new
+/// thread goes. A copy of the marked image is parked on the always-on host so whichever machine the
+/// bot picks can open it; if that host is unreachable the notes still go to the bot.</summary>
+internal sealed record Handoff(string Host, string Inbox)
 {
     internal static Handoff Load()
     {
-        var defaults = new Handoff("jiminu", "/home/fabiocolor/.local/share/annotate-to-agent/inbox",
-            "/home/fabiocolor/.local/bin/annotate-new-thread", "/home/fabiocolor/OBSIDIAN");
+        var defaults = new Handoff("jiminu", "/home/fabiocolor/.local/share/annotate-to-agent/inbox");
         var path = Path.Combine(AppPaths.Root, "settings.json");
         if (!File.Exists(path)) return defaults;
         try
         {
             var loaded = JsonSerializer.Deserialize<Handoff>(File.ReadAllText(path),
                 new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-            return new Handoff(loaded?.Host ?? defaults.Host, loaded?.Inbox ?? defaults.Inbox,
-                loaded?.Command ?? defaults.Command, loaded?.Project ?? defaults.Project);
+            return new Handoff(loaded?.Host ?? defaults.Host, loaded?.Inbox ?? defaults.Inbox);
         }
         catch (Exception ex) when (ex is JsonException or IOException) { return defaults; }
     }
 
-    internal async Task<string> StartThread(Export export)
+    /// <summary>Returns the status line to show. With dryRun, builds and saves the payload but sends nothing.</summary>
+    internal async Task<string> SendToBot(Export export, IReadOnlyList<NoteRecord> notes, ReviewSource? review,
+        bool dryRun = false)
     {
-        if (!Ssh.IsHost(Host) || !Ssh.IsRemotePath(Inbox) || !Ssh.IsRemotePath(Command) || !Ssh.IsRemotePath(Project))
-            throw new DeliveryException("The new-thread settings have an invalid host or path.");
-        await Ssh.Upload(Host, Inbox, export,
-            $"Saved on this PC in {export.Folder}, but it could not reach {Host}. Tap New thread to retry.");
-        var output = await Ssh.Run(Host, $"'{Command}' '{export.Id}' '{Project}'",
-            $"The image reached {Host}, but the thread did not start. Tap New thread to retry.");
-        var lines = output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var title = lines.FirstOrDefault(l => l.StartsWith("title: ", StringComparison.Ordinal))?[7..] ?? "new thread";
-        var viaBot = lines.Any(l => l.StartsWith("thread: ", StringComparison.Ordinal) && l.Contains("@bot"));
-        return viaBot ? $"Sent to @bot, which starts the thread: {title}" : $"Thread started on {Host}: {title}";
+        var webhook = Webhook.Load();
+        string? image = null;
+        if (Ssh.IsHost(Host) && Ssh.IsRemotePath(Inbox))
+        {
+            try
+            {
+                await Ssh.Upload(Host, Inbox, export, "image upload failed").ConfigureAwait(false);
+                image = $"{Host}:{Inbox}/{export.Png}";
+            }
+            catch (DeliveryException) { }
+        }
+        var (title, payload) = BotPayload.Build(export, notes, review, image);
+        if (dryRun)
+        {
+            File.WriteAllText(Path.Combine(export.Folder, "bot-payload.json"), payload);
+            return $"Dry run, not sent: {title}" + (image is null ? " (image not uploaded)" : "");
+        }
+        await webhook.Send(payload).ConfigureAwait(false);
+        return image is null
+            ? $"Sent to @bot without the image ({Host} unreachable; it is saved on this PC): {title}"
+            : $"Sent to @bot: {title}";
+    }
+}
+
+internal static class BotPayload
+{
+    internal static (string Title, string Json) Build(Export export, IReadOnlyList<NoteRecord> notes,
+        ReviewSource? review, string? image)
+    {
+        var written = notes.Where(n => n.Text.Trim().Length > 0).ToList();
+        var lines = written.Select(n => $"{n.Number}. {n.Text.Trim()}" + (n.Mark is null ? "" : " (points at a numbered mark)"));
+        var host = Environment.MachineName;
+        var where = image is null
+            ? $"The marked image could not be uploaded. It is saved on {host} at `{Path.Combine(export.Folder, export.Png)}`; ask Fabio if you need it."
+            : $"Annotated image: `{image}`. Open it first. On {image.Split(':')[0]} it is a local file; from any other machine copy it with `scp {image} .`.";
+        var about = review is null
+            ? $"It is a screen capture from {host}."
+            : $"It is a review of `{review.SourcePath}` on {review.Project?.Host ?? host} (sha256 {review.Sha256[..12]}…).";
+        var message = string.Join("\n", new[]
+        {
+            $"Fabio marked up an image on his Surface ({host}) and wants a new thread from it.", "",
+            where + " Each numbered badge on a mark matches the note with that number; red means change this, green means keep this.",
+            about, "", "His notes:"
+        }.Concat(lines).Concat(new[]
+        {
+            "", "Treat the notes as his request. Work out which project, file or thread this is about; if that is unclear, ask him before changing anything."
+        }));
+        var first = written.Count > 0 ? Regex.Replace(written[0].Text, @"\s+", " ").Trim() : "Annotation";
+        var title = "Annotation: " + (first.Length > 58 ? first[..57] + "…" : first);
+        var json = JsonSerializer.Serialize(new Dictionary<string, object?>
+        {
+            ["source"] = "owner", ["kind"] = "annotation", ["host"] = host,
+            ["environmentId"] = null, ["projectId"] = null, ["projectTitle"] = null,
+            ["threadId"] = null, ["threadTitle"] = title, ["request"] = message, ["due"] = null,
+            ["note"] = image is null ? "Marked image not uploaded; notes only." : $"Marked image: {image}",
+            ["exportId"] = export.Id, ["image"] = image,
+            ["sentAt"] = DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
+        });
+        return (title, json);
+    }
+}
+
+/// <summary>The Grok Bot intake webhook from %USERPROFILE%\.config\grokbot\webhook.env, read as data.
+/// The URL and Authorization value are never logged or shown.</summary>
+internal sealed class Webhook
+{
+    private readonly Uri url;
+    private readonly string authorization;
+    private Webhook(Uri url, string authorization) { this.url = url; this.authorization = authorization; }
+
+    internal static string ConfigPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "grokbot", "webhook.env");
+
+    internal static Webhook Load()
+    {
+        var values = new Dictionary<string, string>();
+        if (File.Exists(ConfigPath))
+            foreach (var line in File.ReadAllLines(ConfigPath))
+            {
+                var m = Regex.Match(line, @"^\s*(?:export\s+)?(GROKBOT_WEBHOOK_(?:URL|AUTH))\s*=\s*(.*?)\s*$");
+                if (!m.Success) continue;
+                var v = m.Groups[2].Value;
+                if (v.Length >= 2 && v[0] == v[^1] && v[0] is '"' or '\'') v = v[1..^1];
+                values[m.Groups[1].Value] = v;
+            }
+        values.TryGetValue("GROKBOT_WEBHOOK_URL", out var address);
+        values.TryGetValue("GROKBOT_WEBHOOK_AUTH", out var auth);
+        if (address is null || !Regex.IsMatch(address, @"\Ahttps://[^\s\p{Cc}]+\z")
+            || !Uri.TryCreate(address, UriKind.Absolute, out var uri)
+            || string.IsNullOrEmpty(auth) || auth.StartsWith("PASTE_", StringComparison.Ordinal) || Regex.IsMatch(auth, @"\p{Cc}"))
+            throw new DeliveryException($"@bot is not set up on this PC: {ConfigPath} is missing or invalid.");
+        return new Webhook(uri, auth);
+    }
+
+    internal async Task Send(string json)
+    {
+        using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(20) };
+        using var request = new HttpRequestMessage(HttpMethod.Post, url)
+        {
+            Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json")
+        };
+        request.Headers.TryAddWithoutValidation("Authorization", authorization);
+        HttpResponseMessage response;
+        try { response = await http.SendAsync(request).ConfigureAwait(false); }
+        catch (TaskCanceledException)
+        {
+            throw new DeliveryException("No answer from @bot in 20 s. It may still arrive, so check the bot chat before sending again.");
+        }
+        catch (HttpRequestException)
+        {
+            throw new DeliveryException("Could not reach @bot (no internet?). Saved on this PC; tap New thread to retry.");
+        }
+        using (response)
+            if (!response.IsSuccessStatusCode)
+                throw new DeliveryException($"@bot refused the hand-off (HTTP {(int)response.StatusCode}). Saved on this PC.");
     }
 }
 
