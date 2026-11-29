@@ -49,6 +49,8 @@ The notes JSON records each note's number, text, colour, box position and the bo
 
 ## Develop and test
 
+To build, test and deploy to the Surface in one step from JIMINU, run `scripts/deploy-surface.sh` (see [INSTALL-SURFACE.md](INSTALL-SURFACE.md#reinstall-or-update-from-jiminu-agents)).
+
 From Linux or Windows with the .NET 10 SDK (`-p:EnableWindowsTargeting=true` on Linux):
 
 ```sh
