@@ -35,7 +35,7 @@ internal sealed record NoteMark(double X, double Y, double Width, double Height)
 
 public partial class Editor : Window
 {
-    private static readonly TimeSpan HoldForNote = TimeSpan.FromMilliseconds(450);
+    private static readonly TimeSpan HoldForNote = TimeSpan.FromMilliseconds(600);
     // Strokes of one colour drawn within this gap of each other count as one mark.
     private static readonly TimeSpan MarkGap = TimeSpan.FromSeconds(3);
     private readonly BitmapSource image;
@@ -152,16 +152,38 @@ public partial class Editor : Window
         var held = Stopwatch.GetElapsedTime(downAt);
         var bounds = stroke.GetBounds();
         var tiny = bounds.Width <= 16 * uiScale && bounds.Height <= 16 * uiScale;
+        if (tiny && !barrelDown && held < HoldForNote && !DotsALetter(stroke))
+        {
+            // A quick tap is neither ink nor a note.
+            Discard(stroke);
+            return;
+        }
         if (!barrelDown && !(tiny && held >= HoldForNote)) return;
         // A press-and-hold or a barrel-button tap places a note instead of ink.
         var point = stroke.StylusPoints[^1].ToPoint();
+        Discard(stroke);
+        AddNote(point);
+    }
+
+    private void Discard(Stroke stroke)
+    {
         if (undo.TryPeek(out var top) && top.Added.Contains(stroke)) undo.Pop();
         suppress = true;
         try { Markup.Strokes.Remove(stroke); }
         finally { suppress = false; }
         pending.Remove(stroke);
+        drawnAt.Remove(stroke);
         UndoButton.IsEnabled = undo.Count > 0;
-        AddNote(point);
+    }
+
+    // Keep a tap that dots an i or ends a sentence: right after other ink and right beside it.
+    private bool DotsALetter(Stroke dot)
+    {
+        var previous = pending.Where(s => s != dot && Markup.Strokes.Contains(s)).LastOrDefault();
+        if (previous is null || Stopwatch.GetElapsedTime(Time(previous)) > TimeSpan.FromSeconds(1.5)) return false;
+        var near = previous.GetBounds();
+        near.Inflate(40 * uiScale, 40 * uiScale);
+        return near.IntersectsWith(dot.GetBounds());
     }
 
     private void Undo(object sender, RoutedEventArgs e)
@@ -493,10 +515,10 @@ public partial class Editor : Window
         await Run(async () =>
         {
             var export = Export.Save(review, image, NoteRecords(), RenderPng());
-            SetStatus($"Starting a new thread on {handoff.Host}…");
-            var title = await handoff.StartThread(export);
+            SetStatus("Sending to @bot…");
+            var result = await handoff.StartThread(export);
             exported = true;
-            SetStatus($"Thread started on {handoff.Host}: {title}");
+            SetStatus(result);
             CloseSoon(TimeSpan.FromSeconds(2.5));
         });
     }

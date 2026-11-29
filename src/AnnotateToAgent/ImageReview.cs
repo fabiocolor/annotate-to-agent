@@ -118,9 +118,10 @@ internal sealed record Handoff(string Host, string Inbox, string Command, string
             $"Saved on this PC in {export.Folder}, but it could not reach {Host}. Tap New thread to retry.");
         var output = await Ssh.Run(Host, $"'{Command}' '{export.Id}' '{Project}'",
             $"The image reached {Host}, but the thread did not start. Tap New thread to retry.");
-        var title = output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .FirstOrDefault(l => l.StartsWith("title: ", StringComparison.Ordinal))?[7..];
-        return title ?? "new thread";
+        var lines = output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var title = lines.FirstOrDefault(l => l.StartsWith("title: ", StringComparison.Ordinal))?[7..] ?? "new thread";
+        var viaBot = lines.Any(l => l.StartsWith("thread: ", StringComparison.Ordinal) && l.Contains("@bot"));
+        return viaBot ? $"Sent to @bot, which starts the thread: {title}" : $"Thread started on {Host}: {title}";
     }
 }
 
