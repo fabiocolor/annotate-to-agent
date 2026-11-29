@@ -110,6 +110,23 @@ internal static class Program
         (r, g, b) = Pixel(rendered, 1400, 900);
         Check(r < 10 && b > 30, $"Untouched capture pixels must survive ({r},{g},{b}).");
         Console.WriteLine("PASS Mark + linked note 1 + standalone note 2, badge, leader, WYSIWYG PNG export.");
+
+        var click = new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent);
+        editor.HandButton.RaiseEvent(click);
+        Check(editor.HandMode && editor.Markup.EditingMode == System.Windows.Controls.InkCanvasEditingMode.None
+            && editor.Notes.All(n => !n.Text.IsHitTestVisible), "The hand tool must stop ink and let notes be grabbed anywhere.");
+        editor.RedInk.IsChecked = false; editor.RedInk.IsChecked = true; // picking a colour returns to drawing
+        Check(!editor.HandMode && editor.Markup.EditingMode == System.Windows.Controls.InkCanvasEditingMode.Ink
+            && editor.Notes.All(n => n.Text.IsHitTestVisible), "Picking a colour must leave the hand tool.");
+        editor.HandButton.RaiseEvent(click);
+        editor.RedInk.RaiseEvent(click); // tapping the colour that is already selected must also return to drawing
+        Check(!editor.HandMode && editor.Markup.EditingMode == System.Windows.Controls.InkCanvasEditingMode.Ink,
+            "Tapping the selected colour must leave the hand tool.");
+        editor.HandButton.RaiseEvent(click);
+        editor.HandButton.RaiseEvent(click);
+        Check(!editor.HandMode && editor.Markup.EditingMode == System.Windows.Controls.InkCanvasEditingMode.Ink,
+            "Tapping ✋ Move again must return to drawing.");
+        Console.WriteLine("PASS Hand tool: ink off and whole notes draggable; a colour (even the current one) or ✋ again returns to drawing.");
         return editor;
     }
 
@@ -119,7 +136,7 @@ internal static class Program
         var keep = new DataObject();
         if (previous is not null)
             foreach (var format in previous.GetFormats(false))
-                try { keep.SetData(format, previous.GetData(format, false)); } catch (COMException) { }
+                try { if (previous.GetData(format, false) is { } data) keep.SetData(format, data); } catch (COMException) { }
         try
         {
             ClipboardPng.SetPng(editor.RenderPng());
