@@ -1,6 +1,8 @@
 # T3 Bot intake: annotation hand-offs
 
-Annotate-to-Agent's **New thread** posts a `kind: "annotation"` hand-off from the Surface straight to T3 Bot's intake webhook. This is specific to Fabio's setup, so it lives here rather than in the public grokbot-at-bot templates. Paste these additions into **T3 Bot's intake routine**, which is based on grokbot-at-bot `routines/01-intake-webhook.md`.
+Annotate-to-Agent's **New thread** posts a `kind: "annotation"` hand-off from the Surface straight to T3 Bot's intake webhook. This is specific to Fabio's setup, so it lives here rather than in the public grokbot-at-bot templates. These are the additions to **T3 Bot's intake routine**, which is based on grokbot-at-bot `routines/01-intake-webhook.md`.
+
+**Status:** installed 2026-11-29, after Fabio approved it in the T3 Bot chat. T3 Bot only changes its routines on his direct approval there. A webhook request can ask, and the bot forwards it to him, but it can't change them. If you change the hand-off format, update this file and have Fabio approve the change in the T3 Bot chat.
 
 ## 1. Fields line
 
@@ -21,7 +23,8 @@ Recognise repeats by `exportId` as well as `messageId`. The Surface resends the 
 7. `annotation`: {{OWNER}} marked up a screen or image with the pen on his
    Surface and asked for a new T3 thread from it. The Surface sends this
    directly; it is not a T3 host. `image` is `host:path` of the marked PNG
-   (usually on JIMINU), or null if the upload failed and only the notes came.
+   (on JIMINU). The Surface waits until the image is parked before it sends,
+   so `image` is always set.
    - Place the thread with New thread placement below: a machine, project or
      thread the notes name or clearly imply, otherwise the configured
      default. The payload carries no origin `environmentId` or `projectId`.
