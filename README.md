@@ -1,6 +1,8 @@
 # Annotate-to-Agent
 
-Freeze your Windows screen, mark it with the pen, pin numbered notes to the marks, and either copy the result into any agent or start a new T3 thread from it.
+Freeze your Windows screen, mark it with the pen, pin numbered notes to the marks, and either copy the result into any agent or hand it to T3 Bot (@bot), which starts a new T3 thread from it.
+
+This is Fabio's own setup (Surface Pen, Wispr Flow, T3 Bot) and the repo stays private. Agents reinstalling or updating it: see [INSTALL-SURFACE.md](INSTALL-SURFACE.md#reinstall-or-update-from-jiminu-agents) and the vault note `40_TOOLS/annotate_to_agent/README.md`.
 
 ## Use it
 
@@ -60,9 +62,9 @@ dotnet publish tests/AnnotateToAgent.Tests -c Release -r win-x64 --self-containe
 
 On the Windows desktop, run `AnnotateToAgent.Tests.exe [--clipboard] [--bot dry|live] [--note "<text>"]`. It covers native screen capture, a mark plus a linked note, a standalone note, the WYSIWYG PNG export, clipboard formats (the previous clipboard is restored afterwards) and the @bot hand-off. `--bot dry` checks that an unreachable image host keeps the hand-off queued, then parks the image and builds the payload but sends nothing.
 
-### Verified on JIMINSFP7 (2026-11-28)
+### Verified on JIMINSFP7 (2026-11-29)
 
-- The test suite passed in the signed-in desktop session: 2052×1368 capture, linked and standalone notes, export pixels, clipboard and a dry-run handoff.
-- The direct @bot route: the webhook accepted live hand-offs from the Surface, including 3.8 MB; offline queueing and image parking passed on the Surface. T3 Bot cannot attach images to threads. A live annotation thread waits for the routine additions in docs/bot-intake-annotation.md.
-- Launching the exe as the pen shortcut does froze the screen and opened the toolbar in the foreground.
-- Still needs a hand on the device: the physical pen double-click, press-and-hold timing, and Wispr typing into a note.
+- Fabio's own pen run worked end to end: pen double-click, two marks, two press-and-hold notes dictated with Wispr, each tied to its own mark, then **New thread**. T3 Bot created the thread in OBSIDIAN on JIMINU, and that thread opened the marked image.
+- An end-to-end test thread described the test image's colours correctly, so the agent sees the image itself, not just the notes.
+- The tests pass in the desktop session through `scripts/deploy-surface.sh`. They cover a 2052×1368 capture, notes tied to marks, export pixels, the clipboard, offline queueing and a bot dry run.
+- The bot webhook accepts payloads of at least 3.8 MB, but T3 Bot can't attach images to T3 threads, so the image goes through JIMINU.
