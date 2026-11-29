@@ -77,6 +77,9 @@ internal static class Program
         editor.Show();
         PumpUntil(() => editor.IsLoaded);
 
+        var green = new DrawingAttributes { Color = Color.FromRgb(0x34, 0xC7, 0x59), Width = 14, Height = 14 };
+        editor.Markup.Strokes.Add(new Stroke(new StylusPointCollection(
+            [new StylusPoint(1100, 700), new StylusPoint(1500, 720)]), green));
         var red = new DrawingAttributes { Color = Color.FromRgb(0xFF, 0x3B, 0x30), Width = 14, Height = 14 };
         editor.Markup.Strokes.Add(new Stroke(new StylusPointCollection(
             [new StylusPoint(200, 200), new StylusPoint(500, 220), new StylusPoint(520, 400)]), red));
@@ -88,7 +91,8 @@ internal static class Program
 
         var records = editor.NoteRecords();
         Check(records.Count == 2 && records[0].Number == 1 && records[0].Mark is { Width: > 300 }
-            && records[1].Mark is null, "Note 1 must link to the red mark; note 2 must stand alone.");
+            && records[0].Mark!.X + records[0].Mark!.Width < 600 && records[0].Color == "#FF3B30"
+            && records[1].Mark is null, "Note 1 must link to the red mark only; note 2 must stand alone.");
         Check(linked.Leader.Visibility == Visibility.Visible && linked.Badge.Visibility == Visibility.Visible,
             "A linked note needs a badge and a leader line.");
         Check(Math.Abs(linked.Box.ActualWidth * 2 - 600) < 1 || linked.Box.ActualWidth == 300,
