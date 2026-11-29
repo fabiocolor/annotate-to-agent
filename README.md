@@ -19,9 +19,14 @@ Every export keeps a local copy in `%LOCALAPPDATA%\AnnotateToAgent\exports\<id>\
 
 ## New-thread handoff
 
-The Surface posts a `kind: "annotation"` hand-off directly to the Grok Bot webhook in `%USERPROFILE%\.config\grokbot\webhook.env`, which it reads as data and never logs. The hand-off carries the first message for the new thread (your numbered notes and where the image is), a title and an export id, so a retry can't make two threads. It names no destination. T3 Bot's intake routine places the thread by its New thread placement rules: a machine or project your notes name, otherwise its default. The routine text is `routines/01-intake-webhook.md` in the grokbot-at-bot repo.
+The Surface posts a `kind: "annotation"` hand-off directly to the Grok Bot webhook in `%USERPROFILE%\.config\grokbot\webhook.env`, which it reads as data and never logs. The hand-off carries the first message for the new thread (your numbered notes and where the image is), a title and an export id, so a retry can't make two threads. It names no destination. T3 Bot's intake routine places the thread by its New thread placement rules: a machine or project your notes name, otherwise its default. The routine additions this needs are in [docs/bot-intake-annotation.md](docs/bot-intake-annotation.md). They are kept here, not in the public grokbot-at-bot templates.
 
-Before sending, the app uploads `<id>.png` and `<id>.json` over SFTP to `~/.local/share/annotate-to-agent/inbox/` on JIMINU (host `jiminu`, batch mode, a pinned host key), and the message gives that `host:path`. JIMINU only stores the file. If it is unreachable, the notes still go to the bot, and the message says the image stayed on the Surface.
+Delivery has two steps, tracked in `outbox.json` beside each export:
+
+1. Park `<id>.png` and `<id>.json` over SFTP in `~/.local/share/annotate-to-agent/inbox/` on JIMINU (host `jiminu`, batch mode, a pinned host key). JIMINU only stores the file; the message gives its `host:path`.
+2. Post the hand-off to @bot.
+
+The bot never receives a hand-off before its image is in place. If either step can't finish (offline, JIMINU down, no answer from the bot), the annotation waits on the Surface. The tray app retries it on start, every 3 minutes, after waking from sleep and when a network returns, and shows a notification when it goes. **Send saved annotations now** in the tray menu retries straight away. The payload is built once, so every retry is identical and the bot's `exportId` dedupe holds. A 4xx refusal from the bot is not retried.
 
 To change the image host or folder, create `%LOCALAPPDATA%\AnnotateToAgent\settings.json`:
 
@@ -51,11 +56,11 @@ dotnet publish src/AnnotateToAgent -c Release -r win-x64 --self-contained -p:Ena
 dotnet publish tests/AnnotateToAgent.Tests -c Release -r win-x64 --self-contained -p:EnableWindowsTargeting=true -o artifacts/tests
 ```
 
-On the Windows desktop, run `AnnotateToAgent.Tests.exe [--clipboard] [--bot dry|live] [--note "<text>"]`. It covers native screen capture, a mark plus a linked note, a standalone note, the WYSIWYG PNG export, clipboard formats (the previous clipboard is restored afterwards) and the @bot hand-off. `--bot dry` uploads the image and builds the payload but sends nothing.
+On the Windows desktop, run `AnnotateToAgent.Tests.exe [--clipboard] [--bot dry|live] [--note "<text>"]`. It covers native screen capture, a mark plus a linked note, a standalone note, the WYSIWYG PNG export, clipboard formats (the previous clipboard is restored afterwards) and the @bot hand-off. `--bot dry` checks that an unreachable image host keeps the hand-off queued, then parks the image and builds the payload but sends nothing.
 
 ### Verified on JIMINSFP7 (2026-11-28)
 
 - The test suite passed in the signed-in desktop session: 2052×1368 capture, linked and standalone notes, export pixels, clipboard and a dry-run handoff.
-- The earlier SSH route started a live T3 thread on JIMINU, and that agent opened the uploaded image. The direct @bot route passed a dry run on the Surface (webhook config, image upload, payload); a live send waits for the updated bot routine.
+- The direct @bot route: the webhook accepted live hand-offs from the Surface, including 3.8 MB; offline queueing and image parking passed on the Surface. T3 Bot cannot attach images to threads. A live annotation thread waits for the routine additions in docs/bot-intake-annotation.md.
 - Launching the exe as the pen shortcut does froze the screen and opened the toolbar in the foreground.
 - Still needs a hand on the device: the physical pen double-click, press-and-hold timing, and Wispr typing into a note.

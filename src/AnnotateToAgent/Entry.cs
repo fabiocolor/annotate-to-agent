@@ -87,6 +87,42 @@ internal static class Entry
             app.Shutdown();
         });
         tray.DoubleClick += (_, _) => Capture();
+
+        // Deliver annotations that were saved while offline: on start, every few minutes, on resume
+        // from sleep and when a network comes back.
+        var flushing = false;
+        async void Flush()
+        {
+            if (flushing) return;
+            flushing = true;
+            try
+            {
+                var (sent, failed) = await Outbox.SendPending();
+                if (sent > 0)
+                    tray.ShowBalloonTip(4000, "Annotate-to-Agent",
+                        sent == 1 ? "Sent a saved annotation to @bot." : $"Sent {sent} saved annotations to @bot.",
+                        Forms.ToolTipIcon.Info);
+                if (failed > 0)
+                    tray.ShowBalloonTip(6000, "Annotate-to-Agent",
+                        "@bot refused a saved annotation. It is still in the exports folder.", Forms.ToolTipIcon.Warning);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DeliveryException) { }
+            finally { flushing = false; }
+        }
+        menu.Items.Insert(1, new Forms.ToolStripMenuItem("Send saved annotations now", null, (_, _) => Flush()));
+        var retry = new DispatcherTimer { Interval = TimeSpan.FromMinutes(3) };
+        retry.Tick += (_, _) => Flush();
+        retry.Start();
+        Microsoft.Win32.SystemEvents.PowerModeChanged += (_, e) =>
+        {
+            if (e.Mode == Microsoft.Win32.PowerModes.Resume)
+                dispatcher.BeginInvoke(new Action(async () => { await Task.Delay(TimeSpan.FromSeconds(20)); Flush(); }));
+        };
+        System.Net.NetworkInformation.NetworkChange.NetworkAvailabilityChanged += (_, e) =>
+        {
+            if (e.IsAvailable) dispatcher.BeginInvoke(new Action(async () => { await Task.Delay(TimeSpan.FromSeconds(10)); Flush(); }));
+        };
+        dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(Flush));
         if (!registered)
             tray.ShowBalloonTip(5000, "Annotate-to-Agent",
                 "Ctrl+Shift+F12 is in use. Use the tray icon or pen button.", Forms.ToolTipIcon.Warning);

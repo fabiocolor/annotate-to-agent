@@ -138,18 +138,39 @@ internal static class Program
     private static void HandoffThread(Editor editor, bool live)
     {
         var handoff = Handoff.Load();
-        var export = Export.Save(null, editor.Screenshot.Source as BitmapSource ?? throw new InvalidOperationException(),
-            editor.NoteRecords(), editor.RenderPng());
         var notes = editor.NoteRecords();
-        var status = Task.Run(() => handoff.SendToBot(export, notes, null, dryRun: !live)).GetAwaiter().GetResult();
+        var png = editor.RenderPng();
+        var source = editor.Screenshot.Source as BitmapSource ?? throw new InvalidOperationException();
+        T Wait<T>(Func<Task<T>> work) => Task.Run(work).GetAwaiter().GetResult();
+
+        // Offline: an unreachable image host must leave the hand-off waiting, never send it without the image.
+        var offline = Export.Save(null, source, notes, png);
+        Outbox.Enqueue(handoff with { Host = "unreachable-test-host" }, offline, notes, null);
+        var (result, message) = Wait(() => Outbox.TrySend(offline.Folder));
+        var held = Outbox.Read(offline.Folder)!;
+        Check(result == SendResult.Queued && held.Stage == "queued" && held.Attempts == 1,
+            $"An unreachable image host must keep the hand-off queued ({result}, {held.Stage}).");
+        Directory.Delete(offline.Folder, recursive: true);
+        Console.WriteLine($"PASS Offline: held on this PC, nothing sent ({message}).");
+
+        var export = Export.Save(null, source, notes, png);
+        Outbox.Enqueue(handoff, export, notes, null);
+        (result, message) = Wait(() => Outbox.TrySend(export.Folder, dryRun: !live));
+        var entry = Outbox.Read(export.Folder)!;
         if (!live)
         {
             var payload = JsonDocument.Parse(File.ReadAllText(Path.Combine(export.Folder, "bot-payload.json"))).RootElement;
-            Check(payload.GetProperty("kind").GetString() == "annotation" && payload.GetProperty("exportId").GetString() == export.Id
+            Check(entry.Stage == "uploaded" && payload.GetProperty("kind").GetString() == "annotation"
+                && payload.GetProperty("exportId").GetString() == export.Id
+                && payload.GetProperty("image").GetString() == handoff.ImageLocation(export)
                 && payload.GetProperty("request").GetString()!.Contains("His notes:"), "Bot payload is incomplete.");
-            Console.WriteLine($"PASS @bot payload built, webhook config valid, image: {payload.GetProperty("image")}.");
+            Console.WriteLine($"PASS Image parked on {handoff.Host}, payload ready, webhook config valid: {message}");
         }
-        Console.WriteLine($"PASS {status} (export {export.Id}).");
+        else
+        {
+            Check(result == SendResult.Sent && entry.Stage == "sent", $"Live send did not finish: {message}");
+            Console.WriteLine($"PASS {message} (export {export.Id}).");
+        }
     }
 
     private static void ReviewProjectRoundTrip(string config, string expectedSha256)

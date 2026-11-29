@@ -91,9 +91,8 @@ internal sealed record ReviewProject(string Host, string SourcePath, string Revi
         $"Saved on this PC in {export.Folder}. Tap Save review to retry sending to {Host}.");
 }
 
-/// <summary>Sends an annotation straight from this PC to T3 Bot (@bot), which decides where the new
-/// thread goes. A copy of the marked image is parked on the always-on host so whichever machine the
-/// bot picks can open it; if that host is unreachable the notes still go to the bot.</summary>
+/// <summary>Where the marked image is parked so whichever machine T3 Bot (@bot) picks can open it.
+/// The hand-off itself goes straight from this PC to the bot (see Outbox).</summary>
 internal sealed record Handoff(string Host, string Inbox)
 {
     internal static Handoff Load()
@@ -110,45 +109,18 @@ internal sealed record Handoff(string Host, string Inbox)
         catch (Exception ex) when (ex is JsonException or IOException) { return defaults; }
     }
 
-    /// <summary>Returns the status line to show. With dryRun, builds and saves the payload but sends nothing.</summary>
-    internal async Task<string> SendToBot(Export export, IReadOnlyList<NoteRecord> notes, ReviewSource? review,
-        bool dryRun = false)
-    {
-        var webhook = Webhook.Load();
-        string? image = null;
-        if (Ssh.IsHost(Host) && Ssh.IsRemotePath(Inbox))
-        {
-            try
-            {
-                await Ssh.Upload(Host, Inbox, export, "image upload failed").ConfigureAwait(false);
-                image = $"{Host}:{Inbox}/{export.Png}";
-            }
-            catch (DeliveryException) { }
-        }
-        var (title, payload) = BotPayload.Build(export, notes, review, image);
-        if (dryRun)
-        {
-            File.WriteAllText(Path.Combine(export.Folder, "bot-payload.json"), payload);
-            return $"Dry run, not sent: {title}" + (image is null ? " (image not uploaded)" : "");
-        }
-        await webhook.Send(payload).ConfigureAwait(false);
-        return image is null
-            ? $"Sent to @bot without the image ({Host} unreachable; it is saved on this PC): {title}"
-            : $"Sent to @bot: {title}";
-    }
+    internal string ImageLocation(Export export) => $"{Host}:{Inbox}/{export.Png}";
 }
 
 internal static class BotPayload
 {
     internal static (string Title, string Json) Build(Export export, IReadOnlyList<NoteRecord> notes,
-        ReviewSource? review, string? image)
+        ReviewSource? review, string image)
     {
         var written = notes.Where(n => n.Text.Trim().Length > 0).ToList();
         var lines = written.Select(n => $"{n.Number}. {n.Text.Trim()}" + (n.Mark is null ? "" : " (points at a numbered mark)"));
         var host = Environment.MachineName;
-        var where = image is null
-            ? $"The marked image could not be uploaded. It is saved on {host} at `{Path.Combine(export.Folder, export.Png)}`; ask Fabio if you need it."
-            : $"Annotated image: `{image}`. Open it first. On {image.Split(':')[0]} it is a local file; from any other machine copy it with `scp {image} .`.";
+        var where = $"Annotated image: `{image}`. Open it first. On {image.Split(':')[0]} it is a local file; from any other machine copy it with `scp {image} .`.";
         var about = review is null
             ? $"It is a screen capture from {host}."
             : $"It is a review of `{review.SourcePath}` on {review.Project?.Host ?? host} (sha256 {review.Sha256[..12]}…).";
@@ -168,7 +140,7 @@ internal static class BotPayload
             ["source"] = "owner", ["kind"] = "annotation", ["host"] = host,
             ["environmentId"] = null, ["projectId"] = null, ["projectTitle"] = null,
             ["threadId"] = null, ["threadTitle"] = title, ["request"] = message, ["due"] = null,
-            ["note"] = image is null ? "Marked image not uploaded; notes only." : $"Marked image: {image}",
+            ["note"] = $"Marked image: {image}",
             ["exportId"] = export.Id, ["image"] = image,
             ["sentAt"] = DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
         });
@@ -220,15 +192,16 @@ internal sealed class Webhook
         try { response = await http.SendAsync(request).ConfigureAwait(false); }
         catch (TaskCanceledException)
         {
-            throw new DeliveryException("No answer from @bot in 20 s. It may still arrive, so check the bot chat before sending again.");
+            throw new DeliveryException("No answer from @bot in 20 s.");
         }
         catch (HttpRequestException)
         {
-            throw new DeliveryException("Could not reach @bot (no internet?). Saved on this PC; tap New thread to retry.");
+            throw new DeliveryException("Could not reach @bot (no internet?).");
         }
         using (response)
             if (!response.IsSuccessStatusCode)
-                throw new DeliveryException($"@bot refused the hand-off (HTTP {(int)response.StatusCode}). Saved on this PC.");
+                throw new DeliveryException($"@bot refused the hand-off (HTTP {(int)response.StatusCode}). It is saved on this PC.",
+                    refused: (int)response.StatusCode is >= 400 and < 500 and not 408 and not 429);
     }
 }
 
