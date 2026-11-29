@@ -11,7 +11,7 @@ This is Fabio's own setup (Surface Pen, Wispr Flow, T3 Bot) and the repo stays p
 3. **Note.** Press and hold the pen still for just over half a second where the note should go, or tap **＋ Note** and then tap the spot (holding the pen's barrel button while tapping also works). A note box opens there. It is numbered and linked to the mark you drew just before (the last strokes of one colour drawn within about 3 seconds of each other), with a matching badge and a dashed leader line. A quick tap leaves nothing, so stray taps don't add dots or notes; a tap right beside fresh handwriting, like the dot on an i, is kept. Then fill it:
    - **Speak.** Single-click the pen's top button to toggle Wispr Flow, which types into the note.
    - **Type**, or tap **✎** to open the touch keyboard with its handwriting panel.
-   - Drag a note by its header, and remove it with **✕**.
+   - Move a note by dragging its grip (⠿⠿⠿ at the top of the box). To move notes freely, tap **✋ Move**: the pen stops drawing and you can drag a note from anywhere on it. Tap **✋ Move** again, pick a colour or press **Esc** to draw again. Remove a note with **✕**.
 4. **Finish.**
    - **Copy** puts the marked image, with the notes drawn on it, on the clipboard as PNG and bitmap. Paste it into any agent.
    - **New thread** sends your notes straight from the Surface to T3 Bot (@bot), which decides where the thread goes and starts it. A copy of the marked image is parked on JIMINU so whichever machine the bot picks can open it.

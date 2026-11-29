@@ -75,6 +75,8 @@
                              GroupName="Ink" Checked="SetInk" ToolTip="Yellow" AutomationProperties.Name="Yellow ink"/>
                 <Button x:Name="NoteButton" Style="{StaticResource Tool}" Click="ArmNote"
                         ToolTip="Add a note, then tap where it goes (or press and hold the pen)">＋ Note</Button>
+                <Button x:Name="HandButton" Style="{StaticResource Tool}" Click="ToggleHand"
+                        ToolTip="Move notes: drag any note. Tap again to draw." AutomationProperties.Name="Move notes">✋ Move</Button>
                 <Button x:Name="ModeButton" Style="{StaticResource Tool}" Click="ToggleMode">Erase</Button>
                 <Button x:Name="UndoButton" Style="{StaticResource Tool}" Click="Undo" IsEnabled="False">Undo</Button>
                 <Rectangle Width="1" Fill="#3C4250" Margin="6,4"/>
