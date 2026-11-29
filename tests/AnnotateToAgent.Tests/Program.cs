@@ -9,7 +9,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using AnnotateToAgent;
 
-// Usage: AnnotateToAgent.Tests [--clipboard] [--handoff <command>] [--project <review json> <sha256>]
+// Usage: AnnotateToAgent.Tests [--clipboard] [--bot dry|live [--note "<text>"]] [--project <review json> <sha256>]
 internal static class Program
 {
     [STAThread]
@@ -24,14 +24,14 @@ internal static class Program
             try
             {
                 if (args.Contains("--clipboard")) ClipboardCopy(editor);
-                if (Value(args, "--handoff") is { } command)
+                if (Value(args, "--bot") is { } mode)
                 {
                     if (Value(args, "--note") is { } note)
                     {
                         editor.Notes[0].Text.Text = note;
                         editor.Notes[1].Text.Text = "";
                     }
-                    HandoffThread(editor, command);
+                    HandoffThread(editor, mode == "live");
                 }
             }
             finally { editor.DiscardForTest(); editor.Close(); }
@@ -135,16 +135,21 @@ internal static class Program
         }
     }
 
-    private static void HandoffThread(Editor editor, string command)
+    private static void HandoffThread(Editor editor, bool live)
     {
-        var defaults = Handoff.Load();
-        var handoff = defaults with { Command = command };
+        var handoff = Handoff.Load();
         var export = Export.Save(null, editor.Screenshot.Source as BitmapSource ?? throw new InvalidOperationException(),
             editor.NoteRecords(), editor.RenderPng());
-        var json = JsonDocument.Parse(File.ReadAllText(Path.Combine(export.Folder, export.Json)));
-        Check(json.RootElement.GetProperty("notes").GetArrayLength() >= 1, "Export JSON must carry both notes.");
-        var title = Task.Run(() => handoff.StartThread(export)).GetAwaiter().GetResult();
-        Console.WriteLine($"PASS Handoff to {handoff.Host} via {command}: {title} (export {export.Id}).");
+        var notes = editor.NoteRecords();
+        var status = Task.Run(() => handoff.SendToBot(export, notes, null, dryRun: !live)).GetAwaiter().GetResult();
+        if (!live)
+        {
+            var payload = JsonDocument.Parse(File.ReadAllText(Path.Combine(export.Folder, "bot-payload.json"))).RootElement;
+            Check(payload.GetProperty("kind").GetString() == "annotation" && payload.GetProperty("exportId").GetString() == export.Id
+                && payload.GetProperty("request").GetString()!.Contains("His notes:"), "Bot payload is incomplete.");
+            Console.WriteLine($"PASS @bot payload built, webhook config valid, image: {payload.GetProperty("image")}.");
+        }
+        Console.WriteLine($"PASS {status} (export {export.Id}).");
     }
 
     private static void ReviewProjectRoundTrip(string config, string expectedSha256)

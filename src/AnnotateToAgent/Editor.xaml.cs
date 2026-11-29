@@ -516,7 +516,7 @@ public partial class Editor : Window
         {
             var export = Export.Save(review, image, NoteRecords(), RenderPng());
             SetStatus("Sending to @bot…");
-            var result = await handoff.StartThread(export);
+            var result = await handoff.SendToBot(export, NoteRecords(), review);
             exported = true;
             SetStatus(result);
             CloseSoon(TimeSpan.FromSeconds(2.5));

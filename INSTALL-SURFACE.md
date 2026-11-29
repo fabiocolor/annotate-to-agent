@@ -19,4 +19,4 @@ Run `powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-PenButton.ps1
 1. Double-click the pen's top button. The screen should freeze with the toolbar at the top.
 2. Draw a red circle, then press and hold the pen still nearby. A note numbered 1 should open with a dashed line to the circle.
 3. Single-click the top button and say a sentence. Wispr should type it into the note.
-4. Tap **Copy** and paste into a T3 composer, or tap **New thread** and check that a thread called "Annotation: …" appears on JIMINU.
+4. Tap **Copy** and paste into a T3 composer, or tap **New thread** and check that @bot posts a receipt and starts a thread called "Annotation: …".

@@ -12,20 +12,21 @@ Freeze your Windows screen, mark it with the pen, pin numbered notes to the mark
    - Drag a note by its header, and remove it with **✕**.
 4. **Finish.**
    - **Copy** puts the marked image, with the notes drawn on it, on the clipboard as PNG and bitmap. Paste it into any agent.
-   - **New thread** saves the PNG and a notes JSON file, uploads both over SSH to JIMINU, and hands them to T3 Bot (@bot), which starts a new T3 thread in the OBSIDIAN project with the notes and the image path.
+   - **New thread** sends your notes straight from the Surface to T3 Bot (@bot), which decides where the thread goes and starts it. A copy of the marked image is parked on JIMINU so whichever machine the bot picks can open it.
    - **Esc** or **✕** closes. It asks before throwing away unsaved marks.
 
 Every export keeps a local copy in `%LOCALAPPDATA%\AnnotateToAgent\exports\<id>\`.
 
 ## New-thread handoff
 
-The Windows app runs `sftp`/`ssh` with the existing OpenSSH config (host `jiminu`, batch mode, a pinned host key). It uploads `<id>.png` and `<id>.json` to `~/.local/share/annotate-to-agent/inbox/` (the JSON is renamed into place last), then runs `~/.local/bin/annotate-new-thread <id> <project>`. That script ([scripts/annotate-new-thread](scripts/annotate-new-thread)) builds the first message and posts a `kind: "annotation"` hand-off to the Grok Bot webhook in `~/.config/grokbot/webhook.env`. T3 Bot's intake routine then creates one thread in that project with Claude Opus 5.5 at medium effort; the routine text is `routines/01-intake-webhook.md` in the grokbot-at-bot repo. You can override the model with `ANNOTATE_PROVIDER`, `ANNOTATE_MODEL` and `ANNOTATE_OPTION`. `ANNOTATE_ROUTE=direct` skips the bot and calls `t3 thread start` on JIMINU. A symlink named `annotate-new-thread-dry-run` prints the payload without sending.
+The Surface posts a `kind: "annotation"` hand-off directly to the Grok Bot webhook in `%USERPROFILE%\.config\grokbot\webhook.env`, which it reads as data and never logs. The hand-off carries the first message for the new thread (your numbered notes and where the image is), a title and an export id, so a retry can't make two threads. It names no destination. T3 Bot's intake routine places the thread by its New thread placement rules: a machine or project your notes name, otherwise its default. The routine text is `routines/01-intake-webhook.md` in the grokbot-at-bot repo.
 
-To change the host, inbox, command or project, create `%LOCALAPPDATA%\AnnotateToAgent\settings.json`:
+Before sending, the app uploads `<id>.png` and `<id>.json` over SFTP to `~/.local/share/annotate-to-agent/inbox/` on JIMINU (host `jiminu`, batch mode, a pinned host key), and the message gives that `host:path`. JIMINU only stores the file. If it is unreachable, the notes still go to the bot, and the message says the image stayed on the Surface.
+
+To change the image host or folder, create `%LOCALAPPDATA%\AnnotateToAgent\settings.json`:
 
 ```json
-{ "host": "jiminu", "inbox": "/home/fabiocolor/.local/share/annotate-to-agent/inbox",
-  "command": "/home/fabiocolor/.local/bin/annotate-new-thread", "project": "/home/fabiocolor/OBSIDIAN" }
+{ "host": "jiminu", "inbox": "/home/fabiocolor/.local/share/annotate-to-agent/inbox" }
 ```
 
 The notes JSON records each note's number, text, colour, box position and the bounding box of its mark, all in image pixels.
@@ -39,7 +40,7 @@ The notes JSON records each note's number, text, colour, box position and the bo
 1. Extract the win-x64 package (self-contained) to `%LOCALAPPDATA%\Programs\Annotate-to-Agent`.
 2. `powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-Shortcuts.ps1 -StartAtSignIn` adds a Start entry and starts the tray app at sign-in.
 3. `powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-PenButton.ps1` maps the pen's top-button **double-click** to the app. It backs up the previous pen settings, and single click is left alone. You can also set this under **Settings → Bluetooth & devices → Pen & Windows Ink → Pen shortcuts**.
-4. On the agent host, install `scripts/annotate-new-thread` to `~/.local/bin/` and create the inbox folder (mode 700).
+4. Make sure `%USERPROFILE%\.config\grokbot\webhook.env` exists (the same file the at-bot skill uses), and create the image inbox on the storage host (mode 700).
 
 ## Develop and test
 
@@ -50,11 +51,11 @@ dotnet publish src/AnnotateToAgent -c Release -r win-x64 --self-contained -p:Ena
 dotnet publish tests/AnnotateToAgent.Tests -c Release -r win-x64 --self-contained -p:EnableWindowsTargeting=true -o artifacts/tests
 ```
 
-On the Windows desktop, run `AnnotateToAgent.Tests.exe [--clipboard] [--handoff <remote command>] [--note "<text>"]`. It covers native screen capture, a mark plus a linked note, a standalone note, the WYSIWYG PNG export, clipboard formats (the previous clipboard is restored afterwards) and the SSH handoff. Use `--handoff /home/fabiocolor/.local/bin/annotate-new-thread-dry-run` to test without creating a thread.
+On the Windows desktop, run `AnnotateToAgent.Tests.exe [--clipboard] [--bot dry|live] [--note "<text>"]`. It covers native screen capture, a mark plus a linked note, a standalone note, the WYSIWYG PNG export, clipboard formats (the previous clipboard is restored afterwards) and the @bot hand-off. `--bot dry` uploads the image and builds the payload but sends nothing.
 
 ### Verified on JIMINSFP7 (2026-11-28)
 
 - The test suite passed in the signed-in desktop session: 2052×1368 capture, linked and standalone notes, export pixels, clipboard and a dry-run handoff.
-- The live handoff started a T3 thread on JIMINU, and that agent opened the uploaded image path and replied.
+- The earlier SSH route started a live T3 thread on JIMINU, and that agent opened the uploaded image. The direct @bot route passed a dry run on the Surface (webhook config, image upload, payload); a live send waits for the updated bot routine.
 - Launching the exe as the pen shortcut does froze the screen and opened the toolbar in the foreground.
 - Still needs a hand on the device: the physical pen double-click, press-and-hold timing, and Wispr typing into a note.
