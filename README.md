@@ -6,20 +6,20 @@ Freeze your Windows screen, mark it with the pen, pin numbered notes to the mark
 
 1. **Pull up.** Double-click the Surface Pen top button (or press **Ctrl+Shift+F12**, or double-click the tray icon). The screen under the pen freezes full screen, with a toolbar at the top.
 2. **Mark.** Draw with the pen. **Red** = change this, **green** = keep this, yellow for anything else. **Erase**, **Undo**, and the inverted pen eraser work as usual.
-3. **Note.** Press and hold the pen still for about half a second where the note should go, or tap **＋ Note** and then tap the spot (holding the pen's barrel button while tapping also works). A note box opens there. It is numbered and linked to the mark you drew just before, with a matching badge and a dashed leader line. Then fill it:
+3. **Note.** Press and hold the pen still for just over half a second where the note should go, or tap **＋ Note** and then tap the spot (holding the pen's barrel button while tapping also works). A note box opens there. It is numbered and linked to the mark you drew just before (the last strokes of one colour drawn within about 3 seconds of each other), with a matching badge and a dashed leader line. A quick tap leaves nothing, so stray taps don't add dots or notes; a tap right beside fresh handwriting, like the dot on an i, is kept. Then fill it:
    - **Speak.** Single-click the pen's top button to toggle Wispr Flow, which types into the note.
    - **Type**, or tap **✎** to open the touch keyboard with its handwriting panel.
    - Drag a note by its header, and remove it with **✕**.
 4. **Finish.**
    - **Copy** puts the marked image, with the notes drawn on it, on the clipboard as PNG and bitmap. Paste it into any agent.
-   - **New thread** saves the PNG and a notes JSON file, uploads both over SSH to JIMINU, and starts a new T3 thread in the OBSIDIAN project with the notes and the image path.
+   - **New thread** saves the PNG and a notes JSON file, uploads both over SSH to JIMINU, and hands them to T3 Bot (@bot), which starts a new T3 thread in the OBSIDIAN project with the notes and the image path.
    - **Esc** or **✕** closes. It asks before throwing away unsaved marks.
 
 Every export keeps a local copy in `%LOCALAPPDATA%\AnnotateToAgent\exports\<id>\`.
 
 ## New-thread handoff
 
-The Windows app runs `sftp`/`ssh` with the existing OpenSSH config (host `jiminu`, batch mode, a pinned host key). It uploads `<id>.png` and `<id>.json` to `~/.local/share/annotate-to-agent/inbox/` (the JSON is renamed into place last), then runs `~/.local/bin/annotate-new-thread <id> <project>`. That script ([scripts/annotate-new-thread](scripts/annotate-new-thread)) builds the first message and calls `t3 thread start` with Claude Opus 5.5 at medium effort. You can override the model with `ANNOTATE_PROVIDER`, `ANNOTATE_MODEL` and `ANNOTATE_OPTION`. A symlink named `annotate-new-thread-dry-run` prints the message without starting a thread.
+The Windows app runs `sftp`/`ssh` with the existing OpenSSH config (host `jiminu`, batch mode, a pinned host key). It uploads `<id>.png` and `<id>.json` to `~/.local/share/annotate-to-agent/inbox/` (the JSON is renamed into place last), then runs `~/.local/bin/annotate-new-thread <id> <project>`. That script ([scripts/annotate-new-thread](scripts/annotate-new-thread)) builds the first message and posts a `kind: "annotation"` hand-off to the Grok Bot webhook in `~/.config/grokbot/webhook.env`. T3 Bot's intake routine then creates one thread in that project with Claude Opus 5.5 at medium effort; the routine text is `routines/01-intake-webhook.md` in the grokbot-at-bot repo. You can override the model with `ANNOTATE_PROVIDER`, `ANNOTATE_MODEL` and `ANNOTATE_OPTION`. `ANNOTATE_ROUTE=direct` skips the bot and calls `t3 thread start` on JIMINU. A symlink named `annotate-new-thread-dry-run` prints the payload without sending.
 
 To change the host, inbox, command or project, create `%LOCALAPPDATA%\AnnotateToAgent\settings.json`:
 

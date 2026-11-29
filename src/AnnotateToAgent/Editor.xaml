@@ -81,7 +81,7 @@
                 <Button x:Name="CopyButton" Style="{StaticResource Tool}" Click="CopyImage"
                         ToolTip="Copy the marked image to paste into an agent">Copy</Button>
                 <Button x:Name="ThreadButton" Style="{StaticResource Tool}" Click="NewThread"
-                        ToolTip="Start a new T3 thread on JIMINU from these notes">New thread</Button>
+                        ToolTip="Send to @bot to start a new thread from these notes">New thread</Button>
                 <Button x:Name="SaveButton" Style="{StaticResource Tool}" Click="SaveReview" Visibility="Collapsed">Save review</Button>
                 <Button x:Name="MoveButton" Style="{StaticResource Tool}" Click="MoveToolbar" ToolTip="Move toolbar">⇵</Button>
                 <Button x:Name="CloseButton" Style="{StaticResource Tool}" Click="CloseEditor" ToolTip="Close (Esc)">✕</Button>
