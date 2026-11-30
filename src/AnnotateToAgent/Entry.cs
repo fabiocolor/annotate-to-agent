@@ -45,7 +45,6 @@ internal static class Entry
         };
 
         Editor? editor = null;
-        var handoff = Handoff.Load();
         void Capture()
         {
             if (editor is not null)
@@ -57,7 +56,7 @@ internal static class Entry
             {
                 var screen = Forms.Screen.FromPoint(Forms.Cursor.Position);
                 var frozen = FrozenDesktop.CaptureScreen(screen);
-                editor = new Editor(frozen.Image, handoff, frozen.Bounds);
+                editor = new Editor(frozen.Image, frozen.Bounds);
                 editor.Closed += (_, _) => editor = null;
                 editor.Show();
                 editor.Activate();
@@ -97,14 +96,11 @@ internal static class Entry
             flushing = true;
             try
             {
-                var (sent, failed) = await Outbox.SendPending();
+                var sent = await Outbox.SendPending();
                 if (sent > 0)
                     tray.ShowBalloonTip(4000, "Annotate-to-Agent",
                         sent == 1 ? "Sent a saved annotation to @bot." : $"Sent {sent} saved annotations to @bot.",
                         Forms.ToolTipIcon.Info);
-                if (failed > 0)
-                    tray.ShowBalloonTip(6000, "Annotate-to-Agent",
-                        "@bot refused a saved annotation. It is still in the exports folder.", Forms.ToolTipIcon.Warning);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DeliveryException) { }
             finally { flushing = false; }
@@ -144,7 +140,7 @@ internal static class Entry
                 ? ReviewProject.Load(path).Fetch().GetAwaiter().GetResult()
                 : ReviewSource.Open(path);
             var screen = Forms.Screen.FromPoint(Forms.Cursor.Position).Bounds;
-            var editor = new Editor(source.Image, Handoff.Load(),
+            var editor = new Editor(source.Image,
                 new Int32Rect(screen.X, screen.Y, screen.Width, screen.Height), source);
             return app.Run(editor);
         }

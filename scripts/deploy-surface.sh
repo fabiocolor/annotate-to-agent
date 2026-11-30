@@ -40,6 +40,23 @@ Get-Content \$log -ErrorAction SilentlyContinue
 PS
 }
 
+if [ "$mode" = install ] || [ "$mode" = --live ]; then
+  result=$(ps <<'PS'
+$rclone="$env:LOCALAPPDATA\AnnotateToAgent\rclone.exe"
+if (-not (Test-Path -LiteralPath $rclone)) {
+  $rclone=(Get-Command rclone.exe -ErrorAction SilentlyContinue).Source
+}
+if ($rclone -and (@(& $rclone listremotes 2>$null) -contains 'annotate-drive:')) {
+  'Drive remote configured'
+}
+PS
+  )
+  grep -q '^Drive remote configured' <<<"$result" || {
+    echo "Configure the annotate-drive remote on the Surface first. See INSTALL-SURFACE.md." >&2
+    exit 1
+  }
+fi
+
 echo "== build"
 for project in src/AnnotateToAgent tests/AnnotateToAgent.Tests; do
   name=$(basename "$project")
@@ -67,22 +84,6 @@ result=$(in_session "%LOCALAPPDATA%\\Temp\\annotate-stage\\tests\\AnnotateToAgen
 echo "$result"
 grep -q '^exit: 0' <<<"$result" || { echo "Tests failed; nothing installed." >&2; exit 1; }
 
-# Test runs leave exports behind. A dry run's is parked but unsent, and the tray app would send it
-# for real, so delete every export the tests made.
-removed=$(ps <<'PS'
-$cutoff=(Get-Date).AddMinutes(-10)
-Get-ChildItem "$env:LOCALAPPDATA\AnnotateToAgent\exports" -Directory -ErrorAction SilentlyContinue |
-  Where-Object { $_.CreationTime -gt $cutoff -and (Get-Content (Join-Path $_.FullName "$($_.Name).json") -Raw -ErrorAction SilentlyContinue) -match 'Deploy check|Make this title larger' } |
-  ForEach-Object { Remove-Item $_.FullName -Recurse -Force; "removed test export $($_.Name)" }
-PS
-)
-echo "$removed"
-# Their parked images on JIMINU (this machine) go too; skip in live mode, where a real thread links to it.
-if [ "$mode" != --live ]; then
-  for id in $(grep -o '[0-9a-f]\{32\}' <<<"$removed"); do
-    rm -f "$HOME/.local/share/annotate-to-agent/inbox/$id".{png,json}
-  done
-fi
 [ "$mode" = --test ] || [ "$mode" = --live ] && { echo "Not installed (mode $mode)."; exit 0; }
 
 echo "== install and restart the tray app"

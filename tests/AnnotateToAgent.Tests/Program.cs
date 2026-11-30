@@ -69,7 +69,7 @@ internal static class Program
 
     private static Editor NotesUi()
     {
-        var editor = new Editor(Solid(1600, 1000, 96, 40), Handoff.Load(), null)
+        var editor = new Editor(Solid(1600, 1000, 96, 40), null)
         {
             ShowActivated = false, ShowInTaskbar = false, Topmost = false,
             Left = -30000, Top = -30000, Width = 800, Height = 500, CloseAfterExport = false
@@ -154,40 +154,79 @@ internal static class Program
 
     private static void HandoffThread(Editor editor, bool live)
     {
-        var handoff = Handoff.Load();
-        var notes = editor.NoteRecords();
-        var png = editor.RenderPng();
-        var source = editor.Screenshot.Source as BitmapSource ?? throw new InvalidOperationException();
-        T Wait<T>(Func<Task<T>> work) => Task.Run(work).GetAwaiter().GetResult();
-
-        // Offline: an unreachable image host must leave the hand-off waiting, never send it without the image.
-        var offline = Export.Save(null, source, notes, png);
-        Outbox.Enqueue(handoff with { Host = "unreachable-test-host" }, offline, notes, null);
-        var (result, message) = Wait(() => Outbox.TrySend(offline.Folder));
-        var held = Outbox.Read(offline.Folder)!;
-        Check(result == SendResult.Queued && held.Stage == "queued" && held.Attempts == 1,
-            $"An unreachable image host must keep the hand-off queued ({result}, {held.Stage}).");
-        Directory.Delete(offline.Folder, recursive: true);
-        Console.WriteLine($"PASS Offline: held on this PC, nothing sent ({message}).");
-
-        var export = Export.Save(null, source, notes, png);
-        Outbox.Enqueue(handoff, export, notes, null);
-        (result, message) = Wait(() => Outbox.TrySend(export.Folder, dryRun: !live));
-        var entry = Outbox.Read(export.Folder)!;
-        if (!live)
+        var folder = Directory.CreateTempSubdirectory("annotate-handoff-test-");
+        try
         {
-            var payload = JsonDocument.Parse(File.ReadAllText(Path.Combine(export.Folder, "bot-payload.json"))).RootElement;
-            Check(entry.Stage == "uploaded" && payload.GetProperty("kind").GetString() == "annotation"
-                && payload.GetProperty("exportId").GetString() == export.Id
-                && payload.GetProperty("image").GetString() == handoff.ImageLocation(export)
+            var export = new Export(folder.FullName, Guid.NewGuid().ToString("N"));
+            File.WriteAllBytes(Path.Combine(export.Folder, export.Png), editor.RenderPng());
+            Outbox.Enqueue(export, editor.NoteRecords(), null);
+            var before = Outbox.Read(export.Folder)!;
+            T Wait<T>(Func<Task<T>> work) => Task.Run(work).GetAwaiter().GetResult();
+            var attempts = 0;
+            string? firstPost = null;
+            const string fakeUrl = "https://example.test/annotation.png";
+            var result = Wait(() => Outbox.TrySend(export.Folder,
+                _ => throw new DeliveryException("Upload offline."), AnnotationThumbnail.Create,
+                _ => throw new InvalidOperationException("Posted before upload.")));
+            Check(result.Result == SendResult.Queued && Outbox.Read(export.Folder)!.Stage == "queued",
+                "An offline upload must keep the annotation queued.");
+
+            if (live)
+            {
+                var status = 0;
+                result = Wait(() => Outbox.TrySend(export.Folder, DriveImageStore.Upload, AnnotationThumbnail.Create,
+                    async json => status = await Webhook.Load().Send(json)));
+                Check(result.Result == SendResult.Sent && status is >= 200 and < 300, result.Message);
+                Console.WriteLine($"PASS Live webhook HTTP {status} (export {export.Id}).");
+            }
+            else
+            {
+                // A JIMINU-era record might already be marked uploaded or refused.
+                var legacy = JsonSerializer.Deserialize<Outbox.Entry>(JsonSerializer.Serialize(before))! with { Stage = "failed" };
+                File.WriteAllText(Path.Combine(export.Folder, "outbox.json"), JsonSerializer.Serialize(legacy));
+                result = Wait(() => Outbox.TrySend(export.Folder, _ => Task.FromResult(fakeUrl), AnnotationThumbnail.Create,
+                    json =>
+                    {
+                        firstPost = json;
+                        attempts++;
+                        throw new DeliveryException("@bot returned HTTP 400.");
+                    }));
+                Check(result.Result == SendResult.Queued && Outbox.Read(export.Folder)!.Stage == "uploaded",
+                    "A non-2xx response must leave the finalized payload queued.");
+                result = Wait(() => Outbox.TrySend(export.Folder,
+                    _ => throw new InvalidOperationException("Uploaded twice."),
+                    _ => throw new InvalidOperationException("Re-encoded thumbnail."),
+                    json =>
+                    {
+                        Check(json == firstPost, "A retry must post the same bytes.");
+                        attempts++;
+                        return Task.CompletedTask;
+                    }));
+                Check(result.Result == SendResult.Sent && attempts == 2, "The webhook retry did not finish.");
+                Console.WriteLine("PASS Offline upload, legacy outbox and identical retry after HTTP 400.");
+            }
+
+            var entry = Outbox.Read(export.Folder)!;
+            using var document = JsonDocument.Parse(entry.Payload);
+            var payload = document.RootElement;
+            var image = payload.GetProperty("image");
+            const string prefix = "data:image/jpeg;base64,";
+            var data = image.GetString()!;
+            Check(data.StartsWith(prefix, StringComparison.Ordinal), "The fallback is not JPEG.");
+            var jpeg = Convert.FromBase64String(data[prefix.Length..]);
+            using var bytes = new MemoryStream(jpeg);
+            var decoded = new JpegBitmapDecoder(bytes, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
+            var imageBytes = System.Text.Encoding.UTF8.GetByteCount(image.GetRawText());
+            var url = payload.GetProperty("imageUrl").GetString()!;
+            Check(imageBytes < 100_000 && jpeg.Length < 100_000 && decoded.Frames[0].PixelWidth <= 900
+                && decoded.Frames[0].PixelHeight <= 900, "The JPEG fallback exceeds its dimensions or size limit.");
+            Check(payload.GetProperty("kind").GetString() == "annotation" && payload.GetProperty("exportId").GetString() == export.Id
+                && payload.GetProperty("threadTitle").GetString() == before.Title
+                && payload.GetProperty("request").GetString()!.Contains(url)
                 && payload.GetProperty("request").GetString()!.Contains("His notes:"), "Bot payload is incomplete.");
-            Console.WriteLine($"PASS Image parked on {handoff.Host}, payload ready, webhook config valid: {message}");
+            Console.WriteLine($"PASS HTTPS image URL and JPEG ({jpeg.Length} bytes, {imageBytes} serialized field bytes).");
         }
-        else
-        {
-            Check(result == SendResult.Sent && entry.Stage == "sent", $"Live send did not finish: {message}");
-            Console.WriteLine($"PASS {message} (export {export.Id}).");
-        }
+        finally { folder.Delete(recursive: true); }
     }
 
     private static void ReviewProjectRoundTrip(string config, string expectedSha256)
