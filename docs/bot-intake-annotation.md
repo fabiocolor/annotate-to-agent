@@ -41,18 +41,20 @@ Recognise repeats by `exportId` as well as `messageId`. The Surface resends the 
    - Mark `done` with the destination and thread ID, and report its title,
      machine, project and link.
 
-## What the hand-off looks like
+## Current sender payload
+
+The sender adds `imageUrl` and includes its download URL in `request` for the
+destination thread. `image` is now a JPEG data URL under 100 KB, and the
+full-resolution PNG is stored as an individually link-shared file on Drive.
 
 ```json
 {
   "source": "owner", "kind": "annotation", "host": "JIMINSFP7",
   "environmentId": null, "projectId": null, "projectTitle": null,
   "threadId": null, "threadTitle": "Annotation: <first note>",
-  "request": "<first message for the new thread: image location, numbered notes>",
-  "due": null, "note": "Marked image: jiminu:/home/fabiocolor/.local/share/annotate-to-agent/inbox/<id>.png",
-  "exportId": "<32 hex>", "image": "jiminu:/home/fabiocolor/.local/share/annotate-to-agent/inbox/<id>.png",
-  "sentAt": "<UTC, fixed at first attempt>"
+  "request": "<first message: HTTPS PNG download URL, numbered notes>",
+  "due": null, "note": "Marked image: <HTTPS PNG download URL>",
+  "exportId": "<32 hex>", "image": "data:image/jpeg;base64,<thumbnail>",
+  "imageUrl": "<HTTPS PNG download URL>", "sentAt": "<fixed UTC timestamp>"
 }
 ```
-
-The image is always on JIMINU before the Surface sends the hand-off. T3 Bot cannot attach images to T3 threads (tested 2026-11-29), so the thread opens or copies the file itself.

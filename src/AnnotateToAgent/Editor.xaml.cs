@@ -40,7 +40,6 @@ public partial class Editor : Window
     // Strokes of one colour drawn within this gap of each other count as one mark.
     private static readonly TimeSpan MarkGap = TimeSpan.FromSeconds(3);
     private readonly BitmapSource image;
-    private readonly Handoff handoff;
     private readonly Int32Rect? placement;
     private readonly ReviewSource? review;
     private readonly Stack<(StrokeCollection Added, StrokeCollection Removed)> undo = new();
@@ -60,10 +59,9 @@ public partial class Editor : Window
     internal IReadOnlyList<Note> Notes => notes;
     internal bool CloseAfterExport { get; set; } = true;
 
-    internal Editor(BitmapSource image, Handoff handoff, Int32Rect? placement, ReviewSource? review = null)
+    internal Editor(BitmapSource image, Int32Rect? placement, ReviewSource? review = null)
     {
         this.image = image;
-        this.handoff = handoff;
         this.placement = placement;
         this.review = review;
         InitializeComponent();
@@ -601,12 +599,12 @@ public partial class Editor : Window
         await Run(async () =>
         {
             var export = Export.Save(review, image, NoteRecords(), RenderPng());
-            Outbox.Enqueue(handoff, export, NoteRecords(), review);
+            Outbox.Enqueue(export, NoteRecords(), review);
             exported = true; // saved durably; delivery continues in the background if this attempt cannot finish
             SetStatus("Sending to @bot…");
             var (result, message) = await Outbox.TrySend(export.Folder);
-            SetStatus(message, result == SendResult.Failed);
-            if (result != SendResult.Failed) CloseSoon(TimeSpan.FromSeconds(result == SendResult.Sent ? 2.5 : 4));
+            SetStatus(message);
+            CloseSoon(TimeSpan.FromSeconds(result == SendResult.Sent ? 2.5 : 4));
         });
     }
 

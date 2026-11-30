@@ -14,7 +14,7 @@ This is Fabio's own setup (Surface Pen, Wispr Flow, T3 Bot) and the repo stays p
    - Move a note by dragging its grip (⠿⠿⠿ at the top of the box). To move a note from anywhere on it, tap **✋ Move**, then drag the note. The pen goes back to drawing as soon as the note lands. Tapping **✋ Move** again, any colour (including the current one) or **Esc** also returns to drawing. Remove a note with **✕**.
 4. **Finish.**
    - **Copy** puts the marked image, with the notes drawn on it, on the clipboard as PNG and bitmap. Paste it into any agent.
-   - **New thread** sends your notes straight from the Surface to T3 Bot (@bot), which decides where the thread goes and starts it. A copy of the marked image is parked on JIMINU so whichever machine the bot picks can open it.
+   - **New thread** sends your notes straight from the Surface to T3 Bot (@bot), which decides where the thread goes and starts it. The marked image is uploaded to Google Drive, so the thread can open it after the Surface goes offline.
    - **Esc** or **✕** closes. It asks before throwing away unsaved marks.
 
 Every export keeps a local copy in `%LOCALAPPDATA%\AnnotateToAgent\exports\<id>\`.
@@ -25,16 +25,10 @@ The Surface posts a `kind: "annotation"` hand-off directly to the Grok Bot webho
 
 Delivery has two steps, tracked in `outbox.json` beside each export:
 
-1. Park `<id>.png` and `<id>.json` over SFTP in `~/.local/share/annotate-to-agent/inbox/` on JIMINU (host `jiminu`, batch mode, a pinned host key). JIMINU only stores the file; the message gives its `host:path`.
-2. Post the hand-off to @bot.
+1. Copy the full marked PNG into `Annotate-to-Agent/<id>.png` in Fabio's Google Drive and share that file by link. Verify that an anonymous HTTPS download returns the same PNG bytes.
+2. Send the URL as `imageUrl` and a JPEG data URL as the inline `image` fallback. The serialized thumbnail field stays below 100 KB. The first message also includes the full-resolution download URL.
 
-The bot never receives a hand-off before its image is in place. If either step can't finish (offline, JIMINU down, no answer from the bot), the annotation waits on the Surface. The tray app retries it on start, every 3 minutes, after waking from sleep and when a network returns, and shows a notification when it goes. **Send saved annotations now** in the tray menu retries straight away. The payload is built once, so every retry is identical and the bot's `exportId` dedupe holds. A 4xx refusal from the bot is not retried.
-
-To change the image host or folder, create `%LOCALAPPDATA%\AnnotateToAgent\settings.json`:
-
-```json
-{ "host": "jiminu", "inbox": "/home/fabiocolor/.local/share/annotate-to-agent/inbox" }
-```
+If a step cannot finish, the annotation waits on the Surface. The tray retries on start, every 3 minutes, after waking and when the network returns. **Send saved annotations now** in the tray retries immediately. Once the URL and thumbnail are ready, the tray retries the same payload and `exportId` until the webhook returns HTTP 2xx.
 
 The notes JSON records each note's number, text, colour, box position and the bounding box of its mark, all in image pixels.
 
@@ -47,7 +41,7 @@ The notes JSON records each note's number, text, colour, box position and the bo
 1. Extract the win-x64 package (self-contained) to `%LOCALAPPDATA%\Programs\Annotate-to-Agent`.
 2. `powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-Shortcuts.ps1 -StartAtSignIn` adds a Start entry and starts the tray app at sign-in.
 3. `powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-PenButton.ps1` maps the pen's top-button **double-click** to the app. It backs up the previous pen settings, and single click is left alone. You can also set this under **Settings → Bluetooth & devices → Pen & Windows Ink → Pen shortcuts**.
-4. Make sure `%USERPROFILE%\.config\grokbot\webhook.env` exists (the same file the at-bot skill uses), and create the image inbox on the storage host (mode 700).
+4. Make sure `%USERPROFILE%\.config\grokbot\webhook.env` exists (the same file the at-bot skill uses), and set up the [Google Drive upload](INSTALL-SURFACE.md#google-drive-upload).
 
 ## Develop and test
 
@@ -60,11 +54,10 @@ dotnet publish src/AnnotateToAgent -c Release -r win-x64 --self-contained -p:Ena
 dotnet publish tests/AnnotateToAgent.Tests -c Release -r win-x64 --self-contained -p:EnableWindowsTargeting=true -o artifacts/tests
 ```
 
-On the Windows desktop, run `AnnotateToAgent.Tests.exe [--clipboard] [--bot dry|live] [--note "<text>"]`. It covers native screen capture, a mark plus a linked note, a standalone note, the WYSIWYG PNG export, clipboard formats (the previous clipboard is restored afterwards) and the @bot hand-off. `--bot dry` checks that an unreachable image host keeps the hand-off queued, then parks the image and builds the payload but sends nothing.
+On the Windows desktop, run `AnnotateToAgent.Tests.exe [--clipboard] [--bot dry|live] [--note "<text>"]`. It covers native screen capture, a mark plus a linked note, a standalone note, the WYSIWYG PNG export, clipboard formats (the previous clipboard is restored afterwards) and the @bot hand-off. `--bot dry` checks the retry and thumbnail logic with a simulated upload and webhook. `--bot live` uploads one test PNG and posts one real annotation.
 
 ### Verified on JIMINSFP7 (2026-11-29)
 
 - Fabio's own pen run worked end to end: pen double-click, two marks, two press-and-hold notes dictated with Wispr, each tied to its own mark, then **New thread**. T3 Bot created the thread in OBSIDIAN on JIMINU, and that thread opened the marked image.
 - An end-to-end test thread described the test image's colours correctly, so the agent sees the image itself, not just the notes.
 - The tests pass in the desktop session through `scripts/deploy-surface.sh`. They cover a 2052×1368 capture, notes tied to marks, export pixels, the clipboard, offline queueing and a bot dry run.
-- The bot webhook accepts payloads of at least 3.8 MB, but T3 Bot can't attach images to T3 threads, so the image goes through JIMINU.

@@ -6,8 +6,4 @@ internal static class AppPaths
         Environment.SpecialFolder.LocalApplicationData), "AnnotateToAgent");
 }
 
-internal sealed class DeliveryException(string message, bool refused = false) : Exception(message)
-{
-    /// <summary>The receiver answered and said no, so retrying the same request will not help.</summary>
-    internal bool Refused { get; } = refused;
-}
+internal sealed class DeliveryException(string message) : Exception(message);
