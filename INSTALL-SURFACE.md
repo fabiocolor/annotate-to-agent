@@ -1,7 +1,7 @@
 # Install Annotate-to-Agent on a Surface or other Windows pen device
 
-1. Open **Settings → System → About** and check **System type**. Download `Annotate-to-Agent-v1.0.0-win-arm64.zip` for an ARM-based processor. Download `Annotate-to-Agent-v1.0.0-win-x64.zip` for an x64-based processor, including Intel Surface models.
-2. In File Explorer, choose **Extract All** and put the complete package in a permanent folder such as `%LOCALAPPDATA%\Programs\Annotate-to-Agent`. The ZIP includes the .NET desktop runtime.
+1. Build the package on Windows with the .NET 10 SDK by running `scripts\Publish.ps1`. Add `-Runtime win-arm64` for an ARM-based processor. Open **Settings → System → About** and check **System type** if unsure. x64 also covers Intel Surface models. The ZIP is written to `artifacts` and includes the .NET desktop runtime.
+2. In File Explorer, choose **Extract All** and put the complete package in a permanent folder such as `%LOCALAPPDATA%\Programs\Annotate-to-Agent`.
 3. Open the extracted folder in PowerShell and run the command below. It creates a Start menu shortcut and registers the tray app to start at your next sign-in. Remove `-StartAtSignIn` if you prefer to start the tray app yourself.
 
    ```powershell
