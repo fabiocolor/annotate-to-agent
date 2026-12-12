@@ -180,7 +180,7 @@ internal static class Program
             Check(entry.Stage == "uploaded" && payload.GetProperty("kind").GetString() == "annotation"
                 && payload.GetProperty("exportId").GetString() == export.Id
                 && payload.GetProperty("image").GetString() == handoff.ImageLocation(export)
-                && payload.GetProperty("request").GetString()!.Contains("His notes:"), "Bot payload is incomplete.");
+                && payload.GetProperty("request").GetString()!.Contains("Notes:"), "Bot payload is incomplete.");
             Console.WriteLine($"PASS Image parked on {handoff.Host}, payload ready, webhook config valid: {message}");
         }
         else
