@@ -1,18 +1,18 @@
 #!/bin/bash
-# Build Annotate-to-Agent on Linux (JIMINU) and deploy it to the Surface (JIMINSFP7) over SSH.
+# Build Annotate-to-Agent on Linux and deploy it to a Windows pen device (such as a Surface) over SSH.
 #
 #   scripts/deploy-surface.sh            build, test on the Surface (bot dry run), install, restart tray app
 #   scripts/deploy-surface.sh --test     build and test only
 #   scripts/deploy-surface.sh --live     also send ONE real annotation to @bot (creates a T3 thread)
 #
-# Needs: .NET 10 SDK (~/.dotnet is fine), `ssh jiminsfp7` with key auth, and Fabio signed in on the
-# Surface (the tests and the tray app must run in his desktop session, which SSH cannot see, so they
+# Needs: .NET 10 SDK (~/.dotnet is fine), `ssh "$SURFACE_HOST"` with key auth, and the user signed in on the
+# pen device (the tests and the tray app must run in that desktop session, which SSH cannot see, so they
 # run through a one-shot scheduled task with an Interactive logon). It never closes the editor:
 # if an annotation is open, it stops before replacing anything.
 set -euo pipefail
 mode=${1:-install}
 repo=$(cd "$(dirname "$0")/.." && pwd)
-host=${SURFACE_HOST:-jiminsfp7}
+host=${SURFACE_HOST:?Set SURFACE_HOST to the SSH name of the Windows pen device}
 export PATH="$HOME/.dotnet:$PATH" DOTNET_ROOT="${DOTNET_ROOT:-$HOME/.dotnet}"
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
@@ -22,7 +22,7 @@ ps() { # run PowerShell from stdin on the Surface
   ssh -o LogLevel=ERROR -o BatchMode=yes "$host" "powershell -NoProfile -NonInteractive -EncodedCommand $enc" 2>&1 |
     grep -v -e '^#< CLIXML' -e '^<Objs' || true
 }
-in_session() { # run a command line inside Fabio's desktop session and print its output
+in_session() { # run a command line inside the signed-in desktop session and print its output
   local cmd=$1
   ps <<PS
 \$name='Annotate-deploy'; \$log="\$env:LOCALAPPDATA\Temp\annotate-stage\run.log"
@@ -77,7 +77,7 @@ Get-ChildItem "$env:LOCALAPPDATA\AnnotateToAgent\exports" -Directory -ErrorActio
 PS
 )
 echo "$removed"
-# Their parked images on JIMINU (this machine) go too; skip in live mode, where a real thread links to it.
+# Their parked images in this machine's inbox go too; skip in live mode, where a real thread links to it.
 if [ "$mode" != --live ]; then
   for id in $(grep -o '[0-9a-f]\{32\}' <<<"$removed"); do
     rm -f "$HOME/.local/share/annotate-to-agent/inbox/$id".{png,json}
