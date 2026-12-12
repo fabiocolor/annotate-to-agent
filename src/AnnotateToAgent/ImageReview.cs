@@ -97,7 +97,7 @@ internal sealed record Handoff(string Host, string Inbox)
 {
     internal static Handoff Load()
     {
-        var defaults = new Handoff("jiminu", "/home/fabiocolor/.local/share/annotate-to-agent/inbox");
+        var defaults = new Handoff("storage-host", "/home/user/.local/share/annotate-to-agent/inbox");
         var path = Path.Combine(AppPaths.Root, "settings.json");
         if (!File.Exists(path)) return defaults;
         try
@@ -126,12 +126,12 @@ internal static class BotPayload
             : $"It is a review of `{review.SourcePath}` on {review.Project?.Host ?? host} (sha256 {review.Sha256[..12]}…).";
         var message = string.Join("\n", new[]
         {
-            $"Fabio marked up an image on his Surface ({host}) and wants a new thread from it.", "",
+            $"The owner marked up an image on a tablet ({host}) and wants a new thread from it.", "",
             where + " Each numbered badge on a mark matches the note with that number; red means change this, green means keep this.",
-            about, "", "His notes:"
+            about, "", "Notes:"
         }.Concat(lines).Concat(new[]
         {
-            "", "Treat the notes as his request. Work out which project, file or thread this is about; if that is unclear, ask him before changing anything."
+            "", "Treat the notes as the owner's request. Work out which project, file or thread this is about; if that is unclear, ask the owner before changing anything."
         }));
         var first = written.Count > 0 ? Regex.Replace(written[0].Text, @"\s+", " ").Trim() : "Annotation";
         var title = "Annotation: " + (first.Length > 58 ? first[..57] + "…" : first);
