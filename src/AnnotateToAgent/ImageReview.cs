@@ -128,7 +128,7 @@ internal static class BotPayload
         {
             $"The owner marked up an image on a tablet ({host}) and wants a new thread from it.", "",
             where + " Each numbered badge on a mark matches the note with that number; red means change this, green means keep this.",
-            about, "", "His notes:"
+            about, "", "Notes:"
         }.Concat(lines).Concat(new[]
         {
             "", "Treat the notes as the owner's request. Work out which project, file or thread this is about; if that is unclear, ask the owner before changing anything."
