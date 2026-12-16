@@ -4,3 +4,4 @@
 *.user
 *.zip
 .env
+__pycache__/

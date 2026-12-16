@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Threading;
@@ -15,7 +16,8 @@ internal static class Entry
     [STAThread]
     private static int Main(string[] args)
     {
-        AppContext.SetSwitch("Switch.System.Windows.Input.Stylus.EnablePointerSupport", true);
+        // Use WPF's WISP stylus input. The optional WM_POINTER path crashed in PointerLogic on the Surface.
+        AppContext.SetSwitch("Switch.System.Windows.Input.Stylus.EnablePointerSupport", false);
         if (args.Length == 2 && args[0] is "--image" or "--project")
             return OpenReview(args[0], args[1]);
 
@@ -56,8 +58,13 @@ internal static class Entry
             try
             {
                 var screen = Forms.Screen.FromPoint(Forms.Cursor.Position);
-                var frozen = FrozenDesktop.CaptureScreen(screen);
-                editor = new Editor(frozen.Image, handoff, frozen.Bounds);
+                var bounds = screen.Bounds;
+                editor = OfferDraft(null, handoff, new Int32Rect(bounds.X, bounds.Y, bounds.Width, bounds.Height));
+                if (editor is null)
+                {
+                    var frozen = FrozenDesktop.CaptureScreen(screen);
+                    editor = new Editor(frozen.Image, handoff, frozen.Bounds);
+                }
                 editor.Closed += (_, _) => editor = null;
                 editor.Show();
                 editor.Activate();
@@ -144,8 +151,9 @@ internal static class Entry
                 ? ReviewProject.Load(path).Fetch().GetAwaiter().GetResult()
                 : ReviewSource.Open(path);
             var screen = Forms.Screen.FromPoint(Forms.Cursor.Position).Bounds;
-            var editor = new Editor(source.Image, Handoff.Load(),
-                new Int32Rect(screen.X, screen.Y, screen.Width, screen.Height), source);
+            var bounds = new Int32Rect(screen.X, screen.Y, screen.Width, screen.Height);
+            var handoff = Handoff.Load();
+            var editor = OfferDraft(source, handoff, bounds) ?? new Editor(source.Image, handoff, bounds, source);
             return app.Run(editor);
         }
         catch (Exception ex) when (ex is DeliveryException or IOException or UnauthorizedAccessException
@@ -156,6 +164,31 @@ internal static class Entry
             MessageBox.Show(message, "Open in Annotate", MessageBoxButton.OK, MessageBoxImage.Error);
             return 1;
         }
+    }
+
+    private static Editor? OfferDraft(ReviewSource? review, Handoff handoff, Int32Rect bounds)
+    {
+        AnnotationDraft? draft = null;
+        try
+        {
+            draft = AnnotationDraft.Latest(review);
+            if (draft is not null && MessageBox.Show(
+                    "An unfinished annotation was saved. Reopen it? Choose No to start a new annotation and keep the draft.",
+                    "Recover annotation", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
+            {
+                var editor = Editor.Recover(draft, handoff, bounds);
+                draft = null; // The editor owns the draft until it closes.
+                return editor;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or JsonException
+            or ArgumentException or FormatException or NotSupportedException)
+        {
+            MessageBox.Show("Could not open the saved draft. Its files are still on this PC.",
+                "Recover annotation", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally { draft?.Dispose(); }
+        return null;
     }
 
     [DllImport("user32", CharSet = CharSet.Unicode)] private static extern uint RegisterWindowMessage(string name);

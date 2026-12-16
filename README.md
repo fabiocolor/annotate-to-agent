@@ -1,6 +1,6 @@
 # Annotate-to-Agent
 
-Free, open-source Windows app for annotating with a pen on a tablet and sending the marked screen, with notes, to an agent. Built for pen and tablet users, such as a Surface or a pen tablet. iPad support is planned.
+Free, open-source Windows and macOS app for annotating with a pen on a tablet and sending the marked screen, with notes, to an agent. Built for pen and tablet users, such as a Surface or a pen tablet. iPad support is planned.
 
 It freezes the screen so you can circle, cross out and write on it in colour with the pen. Numbered notes are tied to the marks by pen, voice or typing. The marked image can be pasted into any agent, or handed to @bot to start a new thread.
 
@@ -14,6 +14,7 @@ For plain pointing and typing, Grok Bot's Point and Chat already covers it: pres
 - **Dictation, typing or handwriting.** Notes can be filled by voice, the keyboard or the touch keyboard's handwriting panel.
 - **Copy.** Puts the marked image, with the notes drawn on it, on the clipboard as PNG and bitmap.
 - **New thread.** Sends the marked image and the notes to @bot or to Dots, ChatGPT's always-on agent, which starts a new thread from them. If the send can't finish, the annotation waits on the PC and retries by itself, without ever making two threads.
+- **Draft recovery.** The editor saves a draft as you work, so an unexpected close never loses the ink and notes.
 - **Review a result image.** Opens a local PNG or JPEG in the same editor, so a result can be marked and sent back the same way.
 
 ## How to use it
@@ -23,10 +24,12 @@ For plain pointing and typing, Grok Bot's Point and Chat already covers it: pres
 3. **Note.** Press and hold the pen still for just over half a second where the note should go, or tap **＋ Note** and then tap the spot (holding the pen's barrel button while tapping also works). A note box opens there, numbered and linked to the last mark. A quick tap leaves nothing, so stray taps don't add dots or notes. A tap right beside fresh handwriting, like the dot on an i, is kept. Fill the note by one of these:
    - **Speak.** Single-click the pen's top button to start a dictation tool such as Wispr Flow, if the button is set up that way. It types into the note.
    - **Type**, or tap **✎** to open the touch keyboard with its handwriting panel.
-4. **Move notes.** Drag a note by its grip (⠿⠿⠿ at the top of the box). To move a note from anywhere on it, tap **✋ Move**, then drag the note. The pen goes back to drawing as soon as the note lands. Tapping **✋ Move** again, any colour or **Esc** also returns to drawing. Remove a note with **✕**.
-5. **Finish.** **Copy** puts the marked image on the clipboard, ready to paste into any agent. **New thread** sends it to @bot, or to Dots: tap the **@bot** button beside it to switch to **@dots**. **Esc** or **✕** closes, after asking before it throws away unsaved marks.
+4. **Move notes.** Drag a note by its grip (⠿⠿⠿ at the top of the box). With **✋ Move**, drag a painted mark or grab a note anywhere on its box; strokes linked to the same note move together when you drag the mark. The pen goes back to drawing when you lift it. Tapping **✋ Move** again, any colour (including the current one) or **Esc** also returns to drawing. Remove a note with **✕**.
+5. **Finish.** **Copy** puts the marked image, with the notes drawn on it, on the clipboard as PNG and bitmap, ready to paste into any agent. **New thread** sends it to @bot, or to Dots: tap the **@bot** button beside it to switch to **@dots**. **Esc** or **✕** closes, after asking before it throws away unsaved marks.
 
 Every export keeps a local copy in `%LOCALAPPDATA%\AnnotateToAgent\exports\<id>\`. The notes JSON records each note's number, text, colour, box position and the bounding box of its mark, all in image pixels.
+
+The editor saves a local draft as you work. If it closes unexpectedly, reopen it and choose **Yes** at **Recover annotation** to continue with the same ink and notes. **No** starts a new annotation and keeps the draft for later.
 
 If **New thread** can't finish, for example while offline, the annotation waits on the PC. The tray app retries it on start, every 3 minutes, after waking from sleep and when a network returns, and shows a notification when it goes. **Send saved annotations now** in the tray menu retries straight away.
 
@@ -42,7 +45,7 @@ Packages are built from source for now. On Windows with the .NET 10 SDK, run `sc
 2. Run `powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-Shortcuts.ps1 -StartAtSignIn` from that folder. It adds a Start entry and starts the tray app at sign-in. Leave out `-StartAtSignIn` to start it yourself.
 3. Run `powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-PenButton.ps1`. It maps the pen's top-button double-click to the app, backs up the previous pen settings and leaves single click alone. The mapping can also be set under **Settings → Bluetooth & devices → Pen & Windows Ink → Pen shortcuts**.
 
-**Copy** works without any further setup. **New thread** needs the @bot webhook configured on the PC and a storage host the PC can reach over SSH. See [INSTALL-SURFACE.md](INSTALL-SURFACE.md) for the full steps and [docs/bot-intake-annotation.md](docs/bot-intake-annotation.md) for what the bot's intake needs to understand. [docs/agent-inbox.md](docs/agent-inbox.md) sets up Dots, including `@dots` in T3 Code threads.
+**Copy** works without any further setup. **New thread** needs the @bot webhook configured on the PC and a storage host the PC can reach over SSH. See [INSTALL-SURFACE.md](INSTALL-SURFACE.md) for the full steps and [docs/bot-intake-annotation.md](docs/bot-intake-annotation.md) for what the bot's intake needs to understand. [docs/agent-inbox.md](docs/agent-inbox.md) sets up Dots, including `@dots` in T3 Code threads and the citation relay (`bridge/cite-relay/relay.py`) that sends T3 Code citations to @bot or @dots.
 
 ## macOS
 
@@ -57,7 +60,7 @@ dotnet publish src/AnnotateToAgent -c Release -r win-x64 --self-contained -p:Ena
 dotnet publish tests/AnnotateToAgent.Tests -c Release -r win-x64 --self-contained -p:EnableWindowsTargeting=true -o artifacts/tests
 ```
 
-On the Windows desktop, run `AnnotateToAgent.Tests.exe [--clipboard] [--bot dry|live] [--note "<text>"]`. It covers native screen capture, a mark plus a linked note, a standalone note, the PNG export, clipboard formats (the previous clipboard is restored afterwards) and the @bot hand-off. `--bot dry` checks that an unreachable image host keeps the hand-off queued, then parks the image and builds the payload without sending anything. `scripts/deploy-surface.sh` builds, tests and updates the app on a pen device in one step.
+On the Windows desktop, run `AnnotateToAgent.Tests.exe [--clipboard] [--bot dry|live] [--agent bot|dots] [--note "<text>"]`. It covers native screen capture, mode switches and draft recovery after the process exits, a mark plus a linked note, a standalone note, the PNG export, clipboard formats (the previous clipboard is restored afterwards) and the @bot hand-off. `--bot dry` checks that an unreachable image host keeps the hand-off queued, then parks the image and builds the payload without sending anything. `scripts/deploy-surface.sh` builds, tests and updates the app on a pen device in one step (`--offline` skips the clipboard and delivery tests).
 
 It has been tested on a Surface with a pen: double-click to open, marks, press-and-hold notes dictated by voice, then **New thread**, which started a thread that opened the marked image. ARM64 and other pen hardware are less tested.
 

@@ -1,4 +1,5 @@
 using System.IO;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
@@ -20,7 +21,13 @@ internal static class Program
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(app.Dispatcher));
         try
         {
+            if (args is ["--leave-draft", var folder])
+            {
+                LeaveDraft(folder);
+                return 17;
+            }
             Capture();
+            MoveAndRecover();
             var editor = NotesUi();
             try
             {
@@ -47,6 +54,110 @@ internal static class Program
         finally { app.Shutdown(); }
     }
 
+    private static RoutedEventArgs Click() => new(System.Windows.Controls.Primitives.ButtonBase.ClickEvent);
+
+    private static Editor OpenEditor(BitmapSource image, AnnotationDraft? draft = null)
+    {
+        var editor = new Editor(image, Handoff.Load(), null, draft: draft)
+        {
+            ShowActivated = false, ShowInTaskbar = false, Topmost = false,
+            Left = -30000, Top = -30000, Width = 800, Height = 500, CloseAfterExport = false
+        };
+        editor.Show();
+        PumpUntil(() => editor.IsLoaded);
+        return editor;
+    }
+
+    private static Stroke Line(params StylusPoint[] points) =>
+        new(new StylusPointCollection(points));
+
+    private static void LeaveDraft(string folder)
+    {
+        var editor = OpenEditor(Solid(1600, 1000, 96, 40), new AnnotationDraft(folder));
+        editor.Markup.Strokes.Add(Line(new(200, 200), new(400, 200)));
+        editor.Markup.Strokes.Add(Line(new(200, 230), new(400, 230)));
+        var linked = editor.AddNote(new Point(700, 300));
+        linked.Text.Text = "Keep this mark.\nSecond line.";
+        editor.HandButton.RaiseEvent(Click()); // checkpoints the text and ink before disabling ink
+        Check(editor.BeginDrag(editor.Markup, new Point(300, 206)), "Move should grab a nearby ink stroke.");
+        editor.DragTo(new Point(420, 286));
+        editor.FinishDrag();
+        PumpUntil(() => !editor.HandMode);
+        Check(editor.Markup.Strokes.Count == 2 && editor.Markup.Strokes[0].StylusPoints[0].X == 320
+            && editor.Markup.Strokes[1].StylusPoints[0].Y == 310, "The whole linked mark should move together.");
+        Environment.Exit(17); // no Window.Closing, just as when a crash kills the process
+    }
+
+    private static void MoveAndRecover()
+    {
+        var folder = Directory.CreateTempSubdirectory("annotate-draft-test-");
+        try
+        {
+            var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false };
+            start.ArgumentList.Add("--leave-draft");
+            start.ArgumentList.Add(folder.FullName);
+            using var writer = Process.Start(start)!;
+            if (!writer.WaitForExit(15000))
+            {
+                writer.Kill();
+                throw new InvalidOperationException("The draft writer did not exit.");
+            }
+            Check(writer.ExitCode == 17, $"The draft writer did not reach its abrupt exit ({writer.ExitCode}).");
+            // A failed write may leave a partial file beside the committed draft.
+            File.WriteAllText(Path.Combine(folder.FullName, "state.zip.partial"), "interrupted");
+            using var draft = new AnnotationDraft(folder.FullName);
+            var editor = Editor.Recover(draft, Handoff.Load(), null);
+            try
+            {
+                editor.ShowActivated = editor.ShowInTaskbar = editor.Topmost = false;
+                editor.Left = editor.Top = -30000;
+                editor.Width = 800;
+                editor.Height = 500;
+                editor.Show();
+                PumpUntil(() => editor.IsLoaded && editor.Notes[0].Box.ActualWidth > 0);
+                var linked = editor.Notes.Single();
+                Check(linked.Text.Text == "Keep this mark.\nSecond line." && linked.Position == new Point(700, 300),
+                    "Reopen must restore editable note text and position.");
+                Check(editor.Markup.Strokes.Count == 2 && linked.Strokes.SequenceEqual(editor.Markup.Strokes)
+                      && Math.Abs(linked.Strokes[0].StylusPoints[0].X - 320) < 1,
+                    "Reopen must restore moved ink and keep both strokes linked to their note.");
+                Check(Pixel((BitmapSource)editor.Screenshot.Source, 1200, 800) == (0, 0, 40),
+                    "Reopen must use the original screenshot pixels.");
+
+                for (var i = 0; i < 25; i++)
+                {
+                    editor.HandButton.RaiseEvent(Click());
+                    Check(editor.HandMode && editor.Markup.EditingModeInverted == System.Windows.Controls.InkCanvasEditingMode.None,
+                        "An inverted pen must not erase while Move is active.");
+                    Check(!editor.BeginDrag(editor.Markup, new Point(1200, 550)), "Empty space should leave ink in place.");
+                    editor.RedInk.RaiseEvent(Click());
+                    Check(!editor.HandMode && linked.Text.IsHitTestVisible, "Paint should restore ink and note text input.");
+                }
+
+                editor.HandButton.RaiseEvent(Click());
+                Check(editor.BeginDrag(linked.Box, new Point(750, 375)), "Move should grab the body of a note.");
+                var origin = linked.Position;
+                editor.DragTo(new Point(800, 400));
+                editor.FinishDrag();
+                PumpUntil(() => !editor.HandMode);
+                Check(linked.Position == origin + new Vector(50, 25), "Moving a note should keep the mark in place.");
+
+                var x = linked.Strokes[0].StylusPoints[0].X;
+                editor.HandButton.RaiseEvent(Click());
+                Check(editor.BeginDrag(editor.Markup, new Point(400, 282)), "Recovered ink should still be movable.");
+                editor.DragTo(new Point(450, 320));
+                editor.FinishDrag();
+                PumpUntil(() => !editor.HandMode);
+                editor.UndoButton.RaiseEvent(Click());
+                Check(Math.Abs(linked.Strokes[0].StylusPoints[0].X - x) < 0.1, "Undo should restore the mark's position.");
+            }
+            finally { editor.DiscardForTest(); editor.Close(); }
+            Check(!folder.Exists || !Directory.Exists(folder.FullName), "Closing a discarded annotation should clear its draft.");
+            Console.WriteLine("PASS 25 Move/Paint cycles, linked ink and note drags, ink move undo, editable recovery after process exit.");
+        }
+        finally { if (Directory.Exists(folder.FullName)) Directory.Delete(folder.FullName, recursive: true); }
+    }
+
     private static string? Value(string[] args, string name) =>
         Array.IndexOf(args, name) is var i and >= 0 && i + 1 < args.Length ? args[i + 1] : null;
 
@@ -70,13 +181,7 @@ internal static class Program
 
     private static Editor NotesUi()
     {
-        var editor = new Editor(Solid(1600, 1000, 96, 40), Handoff.Load(), null)
-        {
-            ShowActivated = false, ShowInTaskbar = false, Topmost = false,
-            Left = -30000, Top = -30000, Width = 800, Height = 500, CloseAfterExport = false
-        };
-        editor.Show();
-        PumpUntil(() => editor.IsLoaded);
+        var editor = OpenEditor(Solid(1600, 1000, 96, 40));
 
         var green = new DrawingAttributes { Color = Color.FromRgb(0x34, 0xC7, 0x59), Width = 14, Height = 14 };
         editor.Markup.Strokes.Add(new Stroke(new StylusPointCollection(
@@ -112,19 +217,19 @@ internal static class Program
         Check(r < 10 && b > 30, $"Untouched capture pixels must survive ({r},{g},{b}).");
         Console.WriteLine("PASS Mark + linked note 1 + standalone note 2, badge, leader, WYSIWYG PNG export.");
 
-        var click = new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent);
-        editor.HandButton.RaiseEvent(click);
+        editor.HandButton.RaiseEvent(Click());
         Check(editor.HandMode && editor.Markup.EditingMode == System.Windows.Controls.InkCanvasEditingMode.None
             && editor.Notes.All(n => !n.Text.IsHitTestVisible), "The hand tool must stop ink and let notes be grabbed anywhere.");
-        editor.RedInk.IsChecked = false; editor.RedInk.IsChecked = true; // picking a colour returns to drawing
+        editor.GreenInk.IsChecked = true;
+        editor.GreenInk.RaiseEvent(Click());
         Check(!editor.HandMode && editor.Markup.EditingMode == System.Windows.Controls.InkCanvasEditingMode.Ink
             && editor.Notes.All(n => n.Text.IsHitTestVisible), "Picking a colour must leave the hand tool.");
-        editor.HandButton.RaiseEvent(click);
-        editor.RedInk.RaiseEvent(click); // tapping the colour that is already selected must also return to drawing
+        editor.HandButton.RaiseEvent(Click());
+        editor.GreenInk.RaiseEvent(Click()); // tapping the colour that is already selected must also return to drawing
         Check(!editor.HandMode && editor.Markup.EditingMode == System.Windows.Controls.InkCanvasEditingMode.Ink,
             "Tapping the selected colour must leave the hand tool.");
-        editor.HandButton.RaiseEvent(click);
-        editor.HandButton.RaiseEvent(click);
+        editor.HandButton.RaiseEvent(Click());
+        editor.HandButton.RaiseEvent(Click());
         Check(!editor.HandMode && editor.Markup.EditingMode == System.Windows.Controls.InkCanvasEditingMode.Ink,
             "Tapping ✋ Move again must return to drawing.");
         Console.WriteLine("PASS Hand tool: ink off and whole notes draggable; a colour (even the current one) or ✋ again returns to drawing.");
