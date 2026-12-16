@@ -1,0 +1,7 @@
+[Unit]
+Description=Mark agent-inbox runs Done once the agent has replied in the thread
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/agent-inbox close-replied
+Nice=10
