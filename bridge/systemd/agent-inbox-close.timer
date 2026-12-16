@@ -1,0 +1,10 @@
+[Unit]
+Description=Check agent-inbox runs for agent replies every minute
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target
