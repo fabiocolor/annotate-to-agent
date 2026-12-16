@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""agent-inbox AGENT < hand-off.json
+
+Runs on the T3 Code host. Starts one T3 Code workflow run that wakes AGENT (Dots for now)
+through the MCP event `workflow.needs_input`:
+
+- kind "annotation" (from the pen tablet, after the marked image is parked) starts an
+  `annotation-inbox` run keyed by exportId.
+- kind "checkback", "done" or "blocked" (from the @dots skill in a T3 Code thread) starts an
+  `agent-inbox` run keyed by messageId.
+- kind "cite" (from the patched T3 Code citation editor, through the local cite relay) is a
+  request about a quoted passage: the quote is appended to the message, then it runs as above.
+
+A repeated key returns the same run, so a resend never wakes the agent twice.
+Exit 0: started (or already started). Exit 3: refused, retrying will not help.
+Anything else: try again later. Installed as both agent-inbox and annotation-inbox.
+"""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+NAMES = {"dots": "Dots", "duet": "Duet", "muse": "Muse"}
+# Duet and Muse have no wake trigger yet. Add them here once they can be woken
+# (see docs/agent-inbox.md).
+READY = {"dots"}
+REFUSED = 3
+MAX_BYTES = 256 * 1024
+ID = r"[A-Za-z0-9:._-]{1,200}"
+
+
+def stop(code, message):
+    print(message, file=sys.stderr)
+    sys.exit(code)
+
+
+def text(handoff, key, limit, pattern=None, optional=False):
+    value = handoff.get(key)
+    if optional and value in (None, ""):
+        return ""
+    if not isinstance(value, str) or not value.strip() or len(value) > limit:
+        stop(REFUSED, f"The hand-off has no valid {key}.")
+    if pattern and not re.fullmatch(pattern, value):
+        stop(REFUSED, f"The hand-off has no valid {key}.")
+    return value
+
+
+def annotation(agent, handoff):
+    export_id = text(handoff, "exportId", 32, r"[0-9a-f]{32}")
+    return "annotation-inbox", f"annotation-{export_id}", {
+        "agent": agent,
+        "exportId": export_id,
+        "host": text(handoff, "host", 100),
+        "image": text(handoff, "image", 1024),
+        "threadTitle": text(handoff, "threadTitle", 200),
+        "request": text(handoff, "request", 100_000),
+    }
+
+
+def quoted(handoff):
+    """A citation's instruction, followed by the passage it is about."""
+    instruction = text(handoff, "request", 8_000)
+    quote = text(handoff, "quote", 20_000)
+    cited = text(handoff, "citedMessageId", 500, optional=True)
+    source = f" (message {cited})" if cited else ""
+    lines = "\n".join("> " + line for line in quote.splitlines())
+    return f"{instruction}\n\nCited from this thread{source}:\n{lines}"
+
+
+def request(agent, handoff):
+    message_id = text(handoff, "messageId", 64, r"[0-9a-f]{32}")
+    if handoff["kind"] == "cite":
+        handoff = {**handoff, "request": quoted(handoff)}
+    return "agent-inbox", f"{agent}-{message_id}", {
+        "agent": agent,
+        "kind": handoff["kind"],
+        "messageId": message_id,
+        "host": text(handoff, "host", 100),
+        "environmentId": text(handoff, "environmentId", 200, ID),
+        "projectId": text(handoff, "projectId", 200, ID, optional=True),
+        "projectTitle": text(handoff, "projectTitle", 200, optional=True),
+        "threadId": text(handoff, "threadId", 200, ID),
+        "threadTitle": text(handoff, "threadTitle", 200, optional=True),
+        "request": text(handoff, "request", 30_000),
+        "due": text(handoff, "due", 100, optional=True),
+        "note": text(handoff, "note", 4_000, optional=True),
+        "sentAt": text(handoff, "sentAt", 40, optional=True),
+    }
+
+
+CONFIG = Path.home() / ".config" / "agent-inbox" / "config.json"
+STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "agent-inbox" / "woken"
+HEADINGS = {"checkback": "REQUEST", "done": "DONE UPDATE", "blocked": "BLOCKED UPDATE"}
+
+
+def handoff_text(agent, workflow, payload):
+    """The same text as the workflow question, so both wake paths read alike."""
+    name = NAMES[agent].upper()
+    if workflow == "annotation-inbox":
+        lines = [
+            f"ANNOTATION HAND-OFF FOR {name}",
+            f"agent: {agent}",
+            f"exportId: {payload['exportId']}",
+            f"clientRequestId: annotation-{payload['exportId']}",
+            f"threadTitle: {payload['threadTitle']}",
+            f"image: {payload['image']}",
+            f"tablet: {payload['host']}",
+            "",
+            "request (first message for the new thread, verbatim):",
+            payload["request"],
+        ]
+    else:
+        lines = [f"{HEADINGS.get(payload['kind'], 'REQUEST')} FOR {name}"]
+        for field in ("agent", "kind", "messageId", "environmentId", "projectId", "projectTitle",
+                      "threadId", "threadTitle", "host", "due", "note", "sentAt"):
+            lines.append(f"{field}: {payload.get(field) or 'none'}")
+        lines += ["", "message (verbatim):", payload["request"]]
+    return "\n".join(lines)
+
+
+def wake(agent, workflow, key, payload):
+    """Optional second wake path for agents that cannot subscribe to MCP events.
+
+    ~/.config/agent-inbox/config.json maps an agent to {"wakeCommand": [argv...]}. The command
+    gets {"subject", "body"} as JSON on stdin (for example a mail sender on another host that
+    knows the agent's address). One wake per key: a marker is claimed before sending and
+    released if the command fails, so a retry wakes once.
+    """
+    try:
+        command = (json.loads(CONFIG.read_text(encoding="utf-8")).get(agent) or {}).get("wakeCommand")
+    except FileNotFoundError:
+        return "event only"
+    except (json.JSONDecodeError, AttributeError):
+        stop(1, f"{CONFIG} is not valid JSON.")
+    if not command:
+        return "event only"
+    STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+    marker = STATE / re.sub(r"[^A-Za-z0-9._-]", "_", key)
+    try:
+        os.close(os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    except FileExistsError:
+        return "already woken"
+    text_ = handoff_text(agent, workflow, payload)
+    first = text_.splitlines()[0]
+    title_ = payload.get("threadTitle") or payload["request"].replace("\n", " ")[:80]
+    message = {"subject": f"T3 HAND-OFF: {first} - {title_}"[:200], "body": text_}
+    try:
+        result = subprocess.run(command, input=json.dumps(message, ensure_ascii=False),
+                                capture_output=True, text=True, timeout=60, check=False)
+        ok = result.returncode == 0
+    except (subprocess.TimeoutExpired, OSError):
+        ok = False
+    if not ok:
+        marker.unlink(missing_ok=True)
+        stop(1, f"{NAMES[agent]} was not woken: the wake command failed. The run is saved, so a retry is safe.")
+    return "woken"
+
+
+def t3():
+    for candidate in (os.environ.get("T3_BIN"), shutil.which("t3"), str(Path.home() / ".local/bin/t3")):
+        if candidate and os.access(candidate, os.X_OK):
+            return candidate
+    stop(1, "t3 is not installed on this host.")
+
+
+def main():
+    if len(sys.argv) != 2 or sys.argv[1] not in NAMES:
+        stop(REFUSED, "Unknown agent. Use dots, duet or muse.")
+    agent = sys.argv[1]
+    if agent not in READY:
+        stop(REFUSED, f"@{agent} is not set up yet. Send it to @dots or @bot.")
+
+    raw = sys.stdin.buffer.read(MAX_BYTES + 1)
+    if len(raw) > MAX_BYTES:
+        stop(REFUSED, "The hand-off is too large.")
+    try:
+        handoff = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        stop(REFUSED, "The hand-off is not valid JSON.")
+    if not isinstance(handoff, dict):
+        stop(REFUSED, "The hand-off is not a JSON object.")
+    kind = handoff.get("kind")
+    if kind == "annotation":
+        workflow, key, payload = annotation(agent, handoff)
+    elif kind in ("checkback", "cite", "done", "blocked"):
+        workflow, key, payload = request(agent, handoff)
+    else:
+        stop(REFUSED, "Unknown hand-off kind.")
+
+    try:
+        result = subprocess.run(
+            [t3(), "workflow", "start", workflow, "--key", key,
+             "--input", json.dumps(payload, ensure_ascii=False), "--json"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=45, check=False)
+    except subprocess.TimeoutExpired:
+        stop(1, "T3 Code did not answer in time.")
+    if result.returncode != 0:
+        stop(1, f"T3 Code did not start the {workflow} run. Is the workflow installed?")
+    try:
+        run_id = json.loads(result.stdout).get("run", {}).get("runId")
+    except (json.JSONDecodeError, AttributeError):
+        run_id = None
+    woke = wake(agent, workflow, key, payload)
+    print(f"{NAMES[agent]} {workflow} run {run_id or 'started'} ({woke})")
+
+
+if __name__ == "__main__":
+    main()

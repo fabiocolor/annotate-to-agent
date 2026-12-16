@@ -9,7 +9,8 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using AnnotateToAgent;
 
-// Usage: AnnotateToAgent.Tests [--clipboard] [--bot dry|live [--note "<text>"]] [--project <review json> <sha256>]
+// Usage: AnnotateToAgent.Tests [--clipboard] [--bot dry|live [--agent bot|dots] [--note "<text>"]]
+//        [--project <review json> <sha256>]
 internal static class Program
 {
     [STAThread]
@@ -31,7 +32,7 @@ internal static class Program
                         editor.Notes[0].Text.Text = note;
                         editor.Notes[1].Text.Text = "";
                     }
-                    HandoffThread(editor, mode == "live");
+                    HandoffThread(editor, mode == "live", Value(args, "--agent") ?? "bot");
                 }
             }
             finally { editor.DiscardForTest(); editor.Close(); }
@@ -152,7 +153,7 @@ internal static class Program
         }
     }
 
-    private static void HandoffThread(Editor editor, bool live)
+    private static void HandoffThread(Editor editor, bool live, string agent)
     {
         var handoff = Handoff.Load();
         var notes = editor.NoteRecords();
@@ -162,7 +163,7 @@ internal static class Program
 
         // Offline: an unreachable image host must leave the hand-off waiting, never send it without the image.
         var offline = Export.Save(null, source, notes, png);
-        Outbox.Enqueue(handoff with { Host = "unreachable-test-host" }, offline, notes, null);
+        Outbox.Enqueue(handoff with { Host = "unreachable-test-host" }, offline, notes, null, agent);
         var (result, message) = Wait(() => Outbox.TrySend(offline.Folder));
         var held = Outbox.Read(offline.Folder)!;
         Check(result == SendResult.Queued && held.Stage == "queued" && held.Attempts == 1,
@@ -171,9 +172,11 @@ internal static class Program
         Console.WriteLine($"PASS Offline: held on this PC, nothing sent ({message}).");
 
         var export = Export.Save(null, source, notes, png);
-        Outbox.Enqueue(handoff, export, notes, null);
+        Outbox.Enqueue(handoff, export, notes, null, agent);
         (result, message) = Wait(() => Outbox.TrySend(export.Folder, dryRun: !live));
         var entry = Outbox.Read(export.Folder)!;
+        Check(entry.Agent == agent && (agent == "bot" || entry.InboxCommand == handoff.InboxCommand),
+            "The outbox entry lost its agent.");
         if (!live)
         {
             var payload = JsonDocument.Parse(File.ReadAllText(Path.Combine(export.Folder, "bot-payload.json"))).RootElement;
@@ -181,7 +184,7 @@ internal static class Program
                 && payload.GetProperty("exportId").GetString() == export.Id
                 && payload.GetProperty("image").GetString() == handoff.ImageLocation(export)
                 && payload.GetProperty("request").GetString()!.Contains("Notes:"), "Bot payload is incomplete.");
-            Console.WriteLine($"PASS Image parked on {handoff.Host}, payload ready, webhook config valid: {message}");
+            Console.WriteLine($"PASS Image parked on {handoff.Host}, payload ready for {Handoff.Name(agent)}: {message}");
         }
         else
         {

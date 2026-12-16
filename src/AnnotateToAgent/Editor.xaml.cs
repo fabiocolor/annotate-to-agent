@@ -56,6 +56,7 @@ public partial class Editor : Window
     private bool handMode;
     private bool busy;
     private bool exported;
+    private int agentIndex;
 
     internal IReadOnlyList<Note> Notes => notes;
     internal bool CloseAfterExport { get; set; } = true;
@@ -100,6 +101,8 @@ public partial class Editor : Window
             else Close();
             e.Handled = true;
         };
+        ShowAgent();
+        AgentButton.Visibility = handoff.Agents.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
         if (review is not null)
         {
             Title = $"Annotate-to-Agent — {review.Name}";
@@ -591,6 +594,22 @@ public partial class Editor : Window
         }
     }
 
+    private string Agent => handoff.Agents[agentIndex % handoff.Agents.Count];
+
+    private void ShowAgent()
+    {
+        var name = Handoff.Name(Agent);
+        AgentButton.Content = name;
+        ThreadButton.ToolTip = $"Send to {name} to start a new thread from these notes";
+    }
+
+    private void NextAgent(object sender, RoutedEventArgs e)
+    {
+        agentIndex = (agentIndex + 1) % handoff.Agents.Count;
+        ShowAgent();
+        SetStatus($"New thread goes to {Handoff.Name(Agent)}.");
+    }
+
     private async void NewThread(object sender, RoutedEventArgs e)
     {
         if (!notes.Any(n => n.Text.Text.Trim().Length > 0))
@@ -601,9 +620,10 @@ public partial class Editor : Window
         await Run(async () =>
         {
             var export = Export.Save(review, image, NoteRecords(), RenderPng());
-            Outbox.Enqueue(handoff, export, NoteRecords(), review);
+            var agent = Agent;
+            Outbox.Enqueue(handoff, export, NoteRecords(), review, agent);
             exported = true; // saved durably; delivery continues in the background if this attempt cannot finish
-            SetStatus("Sending to @bot…");
+            SetStatus($"Sending to {Handoff.Name(agent)}…");
             var (result, message) = await Outbox.TrySend(export.Folder);
             SetStatus(message, result == SendResult.Failed);
             if (result != SendResult.Failed) CloseSoon(TimeSpan.FromSeconds(result == SendResult.Sent ? 2.5 : 4));

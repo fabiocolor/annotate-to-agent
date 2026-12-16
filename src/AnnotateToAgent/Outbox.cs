@@ -6,10 +6,11 @@ internal enum SendResult { Sent, Queued, Failed }
 
 /// <summary>
 /// Durable hand-off queue. New thread saves the export and an outbox.json beside it, then delivers in
-/// two steps: park the image on the image host, then post the hand-off to @bot. The bot is never sent
-/// a hand-off whose image is not in place. Anything that cannot finish waits on this PC and the
+/// two steps: park the image on the image host, then hand it to the chosen agent: a post to @bot, or
+/// for Dots, Duet and Muse the inbox command on the image host. No agent is ever sent a hand-off whose
+/// image is not in place. Anything that cannot finish waits on this PC and the
 /// resident app retries it on start, every few minutes, on resume and when the network returns.
-/// The payload is built once, so every retry is byte-identical and the bot's exportId dedupe holds.
+/// The payload is built once, so every retry is byte-identical and the exportId dedupe holds.
 /// </summary>
 internal static class Outbox
 {
@@ -17,15 +18,22 @@ internal static class Outbox
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 
     internal sealed record Entry(string Id, string Host, string Inbox, string Title, string Payload,
-        string Stage, int Attempts, string? LastError, DateTimeOffset CreatedAt, DateTimeOffset? SentAt);
+        string Stage, int Attempts, string? LastError, DateTimeOffset CreatedAt, DateTimeOffset? SentAt,
+        string? Agent = null, string? InboxCommand = null)
+    {
+        /// <summary>Entries saved before agents could be chosen went to @bot.</summary>
+        internal string To => Handoff.Name(Agent);
+    }
 
     private static string PathOf(string folder) => Path.Combine(folder, "outbox.json");
 
-    internal static Entry Enqueue(Handoff handoff, Export export, IReadOnlyList<NoteRecord> notes, ReviewSource? review)
+    internal static Entry Enqueue(Handoff handoff, Export export, IReadOnlyList<NoteRecord> notes, ReviewSource? review,
+        string agent = "bot")
     {
+        if (!Handoff.IsAgent(agent)) throw new DeliveryException($"Unknown agent {agent}.");
         var (title, payload) = BotPayload.Build(export, notes, review, handoff.ImageLocation(export));
         var entry = new Entry(export.Id, handoff.Host, handoff.Inbox, title, payload, "queued", 0, null,
-            DateTimeOffset.UtcNow, null);
+            DateTimeOffset.UtcNow, null, agent, agent == "bot" ? null : handoff.InboxCommand);
         Save(export.Folder, entry);
         return entry;
     }
@@ -54,8 +62,9 @@ internal static class Outbox
     private static async Task<(SendResult, string)> Advance(string folder, bool dryRun)
     {
         var entry = Read(folder) ?? throw new DeliveryException("This annotation's outbox record is missing.");
-        if (entry.Stage == "sent") return (SendResult.Sent, $"Sent to @bot: {entry.Title}");
-        if (entry.Stage == "failed") return (SendResult.Failed, entry.LastError ?? "@bot refused it.");
+        var to = entry.To;
+        if (entry.Stage == "sent") return (SendResult.Sent, $"Sent to {to}: {entry.Title}");
+        if (entry.Stage == "failed") return (SendResult.Failed, entry.LastError ?? $"{to} refused it.");
         if (entry.Stage == "queued")
         {
             try
@@ -71,19 +80,19 @@ internal static class Outbox
             {
                 Save(folder, entry with { Attempts = entry.Attempts + 1, LastError = ex.Message });
                 return (SendResult.Queued,
-                    $"Saved. {ex.Message}, so it will go to @bot by itself once it is: {entry.Title}");
+                    $"Saved. {ex.Message}, so it will go to {to} by itself once it is: {entry.Title}");
             }
         }
         if (dryRun)
         {
             File.WriteAllText(Path.Combine(folder, "bot-payload.json"), entry.Payload);
-            return (SendResult.Queued, $"Dry run: image parked, not sent: {entry.Title}");
+            return (SendResult.Queued, $"Dry run: image parked, not sent to {to}: {entry.Title}");
         }
         try
         {
-            await Webhook.Load().Send(entry.Payload).ConfigureAwait(false);
+            await Deliver(entry).ConfigureAwait(false);
             Save(folder, entry with { Stage = "sent", LastError = null, SentAt = DateTimeOffset.UtcNow });
-            return (SendResult.Sent, $"Sent to @bot: {entry.Title}");
+            return (SendResult.Sent, $"Sent to {to}: {entry.Title}");
         }
         catch (DeliveryException ex) when (ex.Refused)
         {
@@ -93,11 +102,25 @@ internal static class Outbox
         catch (DeliveryException ex)
         {
             Save(folder, entry with { Attempts = entry.Attempts + 1, LastError = ex.Message });
-            return (SendResult.Queued, $"Saved. {ex.Message} It will go to @bot by itself later: {entry.Title}");
+            return (SendResult.Queued, $"Saved. {ex.Message} It will go to {to} by itself later: {entry.Title}");
         }
     }
 
-    /// <summary>Retries every waiting export, oldest first. Returns how many went to @bot and how many were refused.</summary>
+    private static async Task Deliver(Entry entry)
+    {
+        if (entry.Agent is null or "bot")
+        {
+            await Webhook.Load().Send(entry.Payload).ConfigureAwait(false);
+            return;
+        }
+        if (!Handoff.IsAgent(entry.Agent) || !Handoff.IsCommand(entry.InboxCommand) || !Ssh.IsHost(entry.Host))
+            throw new DeliveryException($"The {entry.To} settings for this annotation are invalid.", refused: true);
+        // The inbox command starts one T3 Code workflow run keyed by exportId, so a resend is harmless.
+        await Ssh.Run(entry.Host, $"{entry.InboxCommand} {entry.Agent}", entry.Payload,
+            $"{entry.Host} did not take the hand-off for {entry.To}.").ConfigureAwait(false);
+    }
+
+    /// <summary>Retries every waiting export, oldest first. Returns how many were sent and how many were refused.</summary>
     internal static async Task<(int Sent, int Failed)> SendPending()
     {
         var root = Path.Combine(AppPaths.Root, "exports");

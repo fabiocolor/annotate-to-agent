@@ -82,6 +82,8 @@
                 <Rectangle Width="1" Fill="#3C4250" Margin="6,4"/>
                 <Button x:Name="CopyButton" Style="{StaticResource Tool}" Click="CopyImage"
                         ToolTip="Copy the marked image to paste into an agent">Copy</Button>
+                <Button x:Name="AgentButton" Style="{StaticResource Tool}" Click="NextAgent" Visibility="Collapsed"
+                        ToolTip="Who starts the new thread. Tap to change." AutomationProperties.Name="New thread goes to">@bot</Button>
                 <Button x:Name="ThreadButton" Style="{StaticResource Tool}" Click="NewThread"
                         ToolTip="Send to @bot to start a new thread from these notes">New thread</Button>
                 <Button x:Name="SaveButton" Style="{StaticResource Tool}" Click="SaveReview" Visibility="Collapsed">Save review</Button>

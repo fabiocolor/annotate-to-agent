@@ -28,6 +28,7 @@ Run `powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-PenButton.ps1
 - The inbox folder must exist on the storage host (mode 700).
 - The @bot webhook address and authorisation must be in `%USERPROFILE%\.config\grokbot\webhook.env`, as `GROKBOT_WEBHOOK_URL` and `GROKBOT_WEBHOOK_AUTH`. Never print or share this file.
 - @bot needs to understand the `annotation` hand-off. See [docs/bot-intake-annotation.md](docs/bot-intake-annotation.md).
+- To send to Dots instead of, or as well as, @bot, add `"agents": ["bot", "dots"]` to `settings.json` and follow [docs/agent-inbox.md](docs/agent-inbox.md). The storage host must then be the machine that runs T3 Code.
 
 ### Quick check
 
