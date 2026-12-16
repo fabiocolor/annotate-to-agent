@@ -56,3 +56,7 @@ dotnet publish tests/AnnotateToAgent.Tests -c Release -r win-x64 --self-containe
 On the Windows desktop, run `AnnotateToAgent.Tests.exe [--clipboard] [--bot dry|live] [--note "<text>"]`. It covers native screen capture, a mark plus a linked note, a standalone note, the PNG export, clipboard formats (the previous clipboard is restored afterwards) and the @bot hand-off. `--bot dry` checks that an unreachable image host keeps the hand-off queued, then parks the image and builds the payload without sending anything. `scripts/deploy-surface.sh` builds, tests and updates the app on a pen device in one step.
 
 It has been tested on a Surface with a pen: double-click to open, marks, press-and-hold notes dictated by voice, then **New thread**, which started a thread that opened the marked image. ARM64 and other pen hardware are less tested.
+
+## Support
+
+Annotate-to-Agent is free and open source. Developing it is not free, though: inference, AI subscriptions and compute all cost money. If it is useful to you, you can support the work on [Ko-fi](https://ko-fi.com/fabiocolor) or [PayPal](https://paypal.me/fabiocolor). Any help is welcome, and thank you.
