@@ -42,8 +42,8 @@ Run `powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-PenButton.ps1
 `scripts/deploy-surface.sh` builds the app on Linux, runs the tests on the Windows pen device over SSH, installs it and restarts the tray app. Set `SURFACE_HOST` to the SSH name of the pen device.
 
 - It runs the tests in the signed-in desktop session through a one-shot scheduled task, because SSH cannot see desktop windows. The default run is a bot dry run, so nothing is sent.
-- It deletes the exports the tests made, and refuses to replace anything while an annotation is open.
-- `--test` stops after the tests. `--live` sends one real annotation and creates a thread, so use it only when that is wanted.
+- It deletes the exports the tests made, and refuses to replace anything while an annotation, or the **Recover annotation** prompt, is open.
+- `--offline` installs after the editor tests and skips the clipboard and delivery tests. `--test` stops after the tests. `--live` sends one real annotation and creates a thread, so use it only when that is wanted.
 - For a fresh device, run the deploy script, then run `Install-Shortcuts.ps1 -StartAtSignIn` and `Install-PenButton.ps1` on the device. `Install-ImageReview.ps1` optionally adds shortcuts for reviewing a project image stored on another machine.
 
 Pen mapping detail: top-button double-click sets `DoubleClickBelowLock` (Override 18, AppType 1, CustomAppPath). Backups are `%LOCALAPPDATA%\AnnotateToAgent\pen-shortcuts-backup-*.reg`.

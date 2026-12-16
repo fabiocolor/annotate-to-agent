@@ -68,15 +68,15 @@
                 Background="#E6181A20" BorderBrush="#3C4250" BorderThickness="1" CornerRadius="12" Padding="8">
             <StackPanel Orientation="Horizontal">
                 <RadioButton x:Name="RedInk" Style="{StaticResource Swatch}" Background="#FF3B30" IsChecked="True"
-                             GroupName="Ink" Checked="SetInk" Click="SwatchClicked" ToolTip="Red: change this" AutomationProperties.Name="Red ink"/>
+                             GroupName="Ink" Click="SetInk" ToolTip="Red: change this" AutomationProperties.Name="Red ink"/>
                 <RadioButton x:Name="GreenInk" Style="{StaticResource Swatch}" Background="#34C759"
-                             GroupName="Ink" Checked="SetInk" Click="SwatchClicked" ToolTip="Green: keep this" AutomationProperties.Name="Green ink"/>
+                             GroupName="Ink" Click="SetInk" ToolTip="Green: keep this" AutomationProperties.Name="Green ink"/>
                 <RadioButton x:Name="YellowInk" Style="{StaticResource Swatch}" Background="#FFD60A"
-                             GroupName="Ink" Checked="SetInk" Click="SwatchClicked" ToolTip="Yellow" AutomationProperties.Name="Yellow ink"/>
+                             GroupName="Ink" Click="SetInk" ToolTip="Yellow" AutomationProperties.Name="Yellow ink"/>
                 <Button x:Name="NoteButton" Style="{StaticResource Tool}" Click="ArmNote"
                         ToolTip="Add a note, then tap where it goes (or press and hold the pen)">＋ Note</Button>
                 <Button x:Name="HandButton" Style="{StaticResource Tool}" Click="ToggleHand"
-                        ToolTip="Move notes: drag any note. Tap again to draw." AutomationProperties.Name="Move notes">✋ Move</Button>
+                        ToolTip="Drag a mark or note. Tap again to draw." AutomationProperties.Name="Move marks or notes">✋ Move</Button>
                 <Button x:Name="ModeButton" Style="{StaticResource Tool}" Click="ToggleMode">Erase</Button>
                 <Button x:Name="UndoButton" Style="{StaticResource Tool}" Click="Undo" IsEnabled="False">Undo</Button>
                 <Rectangle Width="1" Fill="#3C4250" Margin="6,4"/>

@@ -25,6 +25,7 @@ internal sealed class Note
     internal required TextBlock Number { get; init; }
     internal required FrameworkElement Controls { get; init; }
     internal required FrameworkElement Grip { get; init; }
+    internal required FrameworkElement Header { get; init; }
     internal required Line Leader { get; init; }
     internal required Border Badge { get; init; }
     internal required TextBlock BadgeNumber { get; init; }
@@ -43,7 +44,9 @@ public partial class Editor : Window
     private readonly Handoff handoff;
     private readonly Int32Rect? placement;
     private readonly ReviewSource? review;
-    private readonly Stack<(StrokeCollection Added, StrokeCollection Removed)> undo = new();
+    private readonly AnnotationDraft draft;
+    private readonly DispatcherTimer draftTimer;
+    private readonly Stack<(Stroke? Added, Action Revert)> undo = new();
     private readonly List<Stroke> pending = [];
     private readonly Dictionary<Stroke, long> drawnAt = [];
     private readonly List<Note> notes = [];
@@ -52,21 +55,30 @@ public partial class Editor : Window
     private long downAt;
     private bool barrelDown;
     private bool suppress;
-    private bool noteArmed;
-    private bool handMode;
+    private enum Tool { Draw, Erase, Move, PlaceNote }
+    private Tool tool;
+    private int toolVersion;
+    private DragGesture? drag;
+    private InputDevice? dragDevice;
     private bool busy;
     private bool exported;
     private int agentIndex;
+    private bool draftDirty;
+    private long revision;
 
     internal IReadOnlyList<Note> Notes => notes;
     internal bool CloseAfterExport { get; set; } = true;
 
-    internal Editor(BitmapSource image, Handoff handoff, Int32Rect? placement, ReviewSource? review = null)
+    internal Editor(BitmapSource image, Handoff handoff, Int32Rect? placement, ReviewSource? review = null,
+        AnnotationDraft? draft = null)
     {
         this.image = image;
         this.handoff = handoff;
         this.placement = placement;
         this.review = review;
+        this.draft = draft ?? AnnotationDraft.Create();
+        draftTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(200) };
+        draftTimer.Tick += (_, _) => SaveDraft();
         InitializeComponent();
         Screenshot.Source = image;
         ImageLayer.Width = image.PixelWidth;
@@ -75,8 +87,8 @@ public partial class Editor : Window
         {
             Color = Color.FromRgb(0xFF, 0x3B, 0x30), Width = 4, Height = 4, IgnorePressure = false, FitToCurve = true
         };
-        Stylus.SetIsPressAndHoldEnabled(Markup, false);
-        Stylus.SetIsFlicksEnabled(Markup, false);
+        Stylus.SetIsPressAndHoldEnabled(ImageLayer, false);
+        Stylus.SetIsFlicksEnabled(ImageLayer, false);
         Markup.Strokes.StrokesChanged += StrokesChanged;
         Markup.PreviewStylusDown += (_, e) =>
         {
@@ -92,12 +104,12 @@ public partial class Editor : Window
         };
         Markup.StrokeCollected += StrokeCollected;
         ImageLayer.PreviewMouseLeftButtonDown += PlaceArmedNote;
+        WireDragInput();
         Fit.SizeChanged += (_, _) => UpdateScale();
         KeyDown += (_, e) =>
         {
             if (e.Key != Key.Escape) return;
-            if (handMode) { ExitHand(); SetStatus(Hint); }
-            if (noteArmed) { Disarm(); SetStatus(Hint); }
+            if (tool is Tool.Move or Tool.PlaceNote) SetTool(Tool.Draw);
             else Close();
             e.Handled = true;
         };
@@ -126,40 +138,63 @@ public partial class Editor : Window
 
     private void SetInk(object sender, RoutedEventArgs e)
     {
-        if (Markup is null) return;
-        if (handMode) { ExitHand(); SetStatus(Hint); }
         Markup.DefaultDrawingAttributes.Color = ((RadioButton)sender).Background is SolidColorBrush brush
             ? brush.Color : Colors.Red;
-        if (Markup.EditingMode != InkCanvasEditingMode.Ink && !noteArmed) ToggleMode(sender, e);
+        SetTool(Tool.Draw);
     }
 
-    // Tapping a colour always means "draw", even the colour that is already selected
-    // (which raises Click but not Checked).
-    private void SwatchClicked(object sender, RoutedEventArgs e)
+    private void ToggleMode(object sender, RoutedEventArgs e) =>
+        SetTool(tool == Tool.Erase ? Tool.Draw : Tool.Erase);
+
+    private void SetTool(Tool selected, string? status = null)
     {
-        Disarm();
-        if (handMode) { ExitHand(); SetStatus(Hint); }
-        if (Markup.EditingMode == InkCanvasEditingMode.EraseByStroke) ToggleMode(sender, e);
+        var saved = true;
+        if (tool != selected)
+        {
+            ReleaseDrag();
+            saved = SaveDraft();
+            toolVersion++;
+            tool = selected;
+            Markup.EditingMode = selected switch
+            {
+                Tool.Draw => InkCanvasEditingMode.Ink,
+                Tool.Erase => InkCanvasEditingMode.EraseByStroke,
+                _ => InkCanvasEditingMode.None
+            };
+            Markup.EditingModeInverted = selected is Tool.Draw or Tool.Erase
+                ? InkCanvasEditingMode.EraseByStroke : InkCanvasEditingMode.None;
+            foreach (var note in notes) note.Text.IsHitTestVisible = selected != Tool.Move;
+            ModeButton.Content = selected == Tool.Erase ? "Draw" : "Erase";
+            if (selected == Tool.Move) HandButton.Background = ToolHighlight;
+            else HandButton.ClearValue(BackgroundProperty);
+            if (selected == Tool.PlaceNote) NoteButton.Background = ToolHighlight;
+            else NoteButton.ClearValue(BackgroundProperty);
+            if (selected == Tool.Move) FocusManager.SetFocusedElement(this, this);
+        }
+        if (saved) SetStatus(status ?? selected switch
+        {
+            Tool.Move => "Drag a mark or note. Tap Move again or choose a colour to draw.",
+            Tool.PlaceNote => "Tap where the note should go.",
+            Tool.Erase => "Drag over a mark to erase it.",
+            _ => Hint
+        });
     }
 
-    private void ToggleMode(object sender, RoutedEventArgs e)
-    {
-        Disarm();
-        ExitHand();
-        var erasing = Markup.EditingMode == InkCanvasEditingMode.EraseByStroke;
-        Markup.EditingMode = erasing ? InkCanvasEditingMode.Ink : InkCanvasEditingMode.EraseByStroke;
-        ModeButton.Content = erasing ? "Erase" : "Draw";
-    }
+    private static SolidColorBrush ToolHighlight => new(Color.FromRgb(0x3A, 0x6E, 0xF0));
 
     private void StrokesChanged(object? sender, StrokeCollectionChangedEventArgs e)
     {
         if (suppress) return;
-        undo.Push((e.Added, e.Removed));
-        UndoButton.IsEnabled = true;
+        PushUndo(e.Added.Count == 1 ? e.Added[0] : null, () =>
+        {
+            Markup.Strokes.Remove(e.Added);
+            Markup.Strokes.Add(e.Removed);
+            foreach (var stroke in e.Added) pending.Remove(stroke);
+        });
         foreach (var stroke in e.Removed) pending.Remove(stroke);
         pending.AddRange(e.Added);
         foreach (var stroke in e.Added) drawnAt[stroke] = Stopwatch.GetTimestamp();
-        exported = false;
+        MarkChanged();
         foreach (var note in notes) UpdateNote(note);
     }
 
@@ -184,7 +219,7 @@ public partial class Editor : Window
 
     private void Discard(Stroke stroke)
     {
-        if (undo.TryPeek(out var top) && top.Added.Contains(stroke)) undo.Pop();
+        if (undo.TryPeek(out var top) && top.Added == stroke) undo.Pop();
         suppress = true;
         try { Markup.Strokes.Remove(stroke); }
         finally { suppress = false; }
@@ -205,78 +240,38 @@ public partial class Editor : Window
 
     private void Undo(object sender, RoutedEventArgs e)
     {
+        ReleaseDrag();
         if (!undo.TryPop(out var change)) return;
         suppress = true;
-        try
-        {
-            Markup.Strokes.Remove(change.Added);
-            Markup.Strokes.Add(change.Removed);
-            foreach (var stroke in change.Added) pending.Remove(stroke);
-        }
+        try { change.Revert(); }
         finally { suppress = false; }
         UndoButton.IsEnabled = undo.Count > 0;
         foreach (var note in notes) UpdateNote(note);
+        MarkChanged();
+    }
+
+    private void PushUndo(Stroke? added, Action revert)
+    {
+        undo.Push((added, revert));
+        UndoButton.IsEnabled = true;
     }
 
     // ---------- notes ----------
 
-    // Hand tool: the pen stops drawing and drags notes from anywhere on them, text included.
-    private void ToggleHand(object sender, RoutedEventArgs e)
-    {
-        if (handMode) { ExitHand(); SetStatus(Hint); return; }
-        Disarm();
-        handMode = true;
-        Markup.EditingMode = InkCanvasEditingMode.None;
-        foreach (var note in notes) note.Text.IsHitTestVisible = false;
-        Keyboard.ClearFocus();
-        HandButton.Background = new SolidColorBrush(Color.FromRgb(0x3A, 0x6E, 0xF0));
-        SetStatus("Drag any note to move it. Tap ✋ Move again, or pick a colour, to draw.");
-    }
+    private void ToggleHand(object sender, RoutedEventArgs e) =>
+        SetTool(tool == Tool.Move ? Tool.Draw : Tool.Move);
 
-    internal bool HandMode => handMode;
+    internal bool HandMode => tool == Tool.Move;
 
-    private void ExitHand()
-    {
-        if (!handMode) return;
-        handMode = false;
-        foreach (var note in notes) note.Text.IsHitTestVisible = true;
-        Markup.EditingMode = ModeButton.Content as string == "Draw"
-            ? InkCanvasEditingMode.EraseByStroke : InkCanvasEditingMode.Ink;
-        HandButton.ClearValue(BackgroundProperty);
-    }
-
-    private void ArmNote(object sender, RoutedEventArgs e)
-    {
-        if (noteArmed) { Disarm(); SetStatus(Hint); return; }
-        ExitHand();
-        noteArmed = true;
-        Markup.EditingMode = InkCanvasEditingMode.None;
-        NoteButton.Background = new SolidColorBrush(Color.FromRgb(0x3A, 0x6E, 0xF0));
-        SetStatus("Tap where the note should go.");
-    }
-
-    private void Disarm()
-    {
-        if (!noteArmed) return;
-        noteArmed = false;
-        Markup.EditingMode = ModeButton.Content as string == "Draw"
-            ? InkCanvasEditingMode.EraseByStroke : InkCanvasEditingMode.Ink;
-        NoteButton.ClearValue(BackgroundProperty);
-    }
+    private void ArmNote(object sender, RoutedEventArgs e) =>
+        SetTool(tool == Tool.PlaceNote ? Tool.Draw : Tool.PlaceNote);
 
     private void PlaceArmedNote(object sender, MouseButtonEventArgs e)
     {
-        if (!noteArmed || IsInsideNote(e.OriginalSource as DependencyObject)) return;
+        if (tool != Tool.PlaceNote || FindNote(e.OriginalSource, out _, out _) is not null) return;
         e.Handled = true;
-        Disarm();
+        SetTool(Tool.Draw);
         AddNote(e.GetPosition(ImageLayer));
-    }
-
-    private bool IsInsideNote(DependencyObject? element)
-    {
-        for (; element is not null; element = element is Visual ? VisualTreeHelper.GetParent(element) : null)
-            if (notes.Any(n => n.Box == element)) return true;
-        return false;
     }
 
     // The note belongs to the mark drawn just before it: the last stroke plus the strokes of the
@@ -304,6 +299,18 @@ public partial class Editor : Window
         var strokes = LastMark();
         pending.Clear();
         var color = strokes.LastOrDefault()?.DrawingAttributes.Color ?? Markup.DefaultDrawingAttributes.Color;
+        var note = CreateNote(at, strokes, color, "");
+        MarkChanged();
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+        {
+            if (tool != Tool.Move && notes.Contains(note)) note.Text.Focus();
+        });
+        SetStatus($"Note {notes.Count}: dictate with the pen button, type, or tap ✎ to write.");
+        return note;
+    }
+
+    private Note CreateNote(Point at, List<Stroke> strokes, Color color, string content)
+    {
         var brush = new SolidColorBrush(color);
 
         var number = new TextBlock { Foreground = Brushes.White, FontWeight = FontWeights.Bold,
@@ -333,8 +340,9 @@ public partial class Editor : Window
         {
             AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 48, FontSize = 16,
             Foreground = Brushes.Black, Background = Brushes.Transparent, BorderThickness = new Thickness(0),
-            Padding = new Thickness(2)
+            Padding = new Thickness(2), Text = content
         };
+        Stylus.SetIsPressAndHoldEnabled(text, true);
         AutomationProperties_SetName(text, "Note");
         var box = new Border
         {
@@ -356,7 +364,7 @@ public partial class Editor : Window
         var note = new Note
         {
             Strokes = strokes, Color = color, Box = box, Text = text, Number = number, Controls = controls, Grip = grip,
-            Leader = leader, Badge = badge, BadgeNumber = badgeNumber, Position = at
+            Header = header, Leader = leader, Badge = badge, BadgeNumber = badgeNumber, Position = at
         };
         NotesLayer.Children.Insert(0, leader);
         NotesLayer.Children.Add(badge);
@@ -366,13 +374,10 @@ public partial class Editor : Window
         write.Click += (_, _) => { text.Focus(); TouchKeyboard.Show(new WindowInteropHelper(this).Handle); };
         remove.Click += (_, _) => RemoveNote(note);
         box.SizeChanged += (_, _) => UpdateNote(note);
-        text.TextChanged += (_, _) => exported = false;
-        text.IsHitTestVisible = !handMode;
-        Drag(box, header, note);
+        text.TextChanged += (_, _) => MarkChanged();
+        text.IsHitTestVisible = tool != Tool.Move;
         Renumber();
         UpdateNote(note);
-        Dispatcher.BeginInvoke(DispatcherPriority.Input, () => { text.Focus(); Keyboard.Focus(text); });
-        SetStatus($"Note {notes.Count}: dictate with the pen button, type, or tap ✎ to write.");
         return note;
     }
 
@@ -386,66 +391,151 @@ public partial class Editor : Window
     private static void AutomationProperties_SetName(DependencyObject element, string name) =>
         System.Windows.Automation.AutomationProperties.SetName(element, name);
 
-    // Notes move by their header grip, or from anywhere on them while the hand tool is on.
-    // Pen input is handled as stylus events (no wait for mouse promotion, and the ink layer never sees it).
-    private void Drag(FrameworkElement box, FrameworkElement header, Note note)
+    private sealed record DragGesture(Point Start, Rect Bounds, Action<Vector> Translate, bool IsInk)
     {
-        Point? start = null;
-        var origin = note.Position;
-        bool Grabbable(object source)
-        {
-            for (var d = source as DependencyObject; d is not null && d != box; d = VisualTreeHelper.GetParent(d))
-            {
-                if (d is Button) return false;
-                if (d == header) return true;
-            }
-            return handMode;
-        }
-        void Begin(Point at) { start = at; origin = note.Position; }
-        void Move(Point at)
-        {
-            if (start is not { } s) return;
-            note.Position = origin + (at - s);
-            UpdateNote(note);
-        }
-        void End()
-        {
-            if (start is not { } s) return;
-            start = null;
-            // The hand tool is one move at a time: after dragging a note, the pen draws again.
-            if (handMode && (note.Position - origin).Length > 4)
-            {
-                ExitHand();
-                SetStatus("Note moved. Back to drawing. Tap ✋ Move to move another.");
-            }
-        }
+        internal Vector Offset { get; set; }
+        internal bool StartedMoving { get; set; }
+    }
 
-        box.PreviewStylusDown += (_, e) =>
+    private Note? FindNote(object source, out bool onHeader, out bool onButton)
+    {
+        onHeader = onButton = false;
+        for (var element = source as DependencyObject; element is not null && element != ImageLayer;
+             element = element is Visual visual ? VisualTreeHelper.GetParent(visual)
+                 : (element as FrameworkContentElement)?.Parent)
         {
-            if (e.Inverted || !Grabbable(e.OriginalSource)) return;
-            Begin(e.GetPosition(NotesLayer));
-            box.CaptureStylus();
+            onButton |= element is Button;
+            if (notes.FirstOrDefault(n => n.Header == element) is { } headerNote)
+            {
+                onHeader = true;
+                return headerNote;
+            }
+            if (notes.FirstOrDefault(n => n.Box == element) is { } boxNote) return boxNote;
+        }
+        return null;
+    }
+
+    internal bool BeginDrag(object source, Point at)
+    {
+        if (drag is not null || tool == Tool.PlaceNote) return false;
+        if (FindNote(source, out var onHeader, out var onButton) is { } note)
+        {
+            if (onButton || (!onHeader && tool != Tool.Move)) return false;
+            var box = note.Box;
+            var origin = new Point(Canvas.GetLeft(box), Canvas.GetTop(box));
+            var bounds = new Rect(origin, new Size(box.ActualWidth * uiScale, box.ActualHeight * uiScale));
+            drag = new DragGesture(at, bounds, delta =>
+            {
+                note.Position = new Point(Canvas.GetLeft(box), Canvas.GetTop(box)) + delta;
+                UpdateNote(note);
+            }, IsInk: false);
+            return true;
+        }
+        if (tool != Tool.Move || Markup.Strokes.HitTest(at, 24 * uiScale).LastOrDefault() is not { } hit)
+            return false;
+        var linked = notes.LastOrDefault(n => n.Strokes.Contains(hit));
+        var strokes = new StrokeCollection(linked?.Strokes.Where(Markup.Strokes.Contains) ?? [hit]);
+        drag = new DragGesture(at, strokes.GetBounds(), delta =>
+        {
+            var matrix = Matrix.Identity;
+            matrix.Translate(delta.X, delta.Y);
+            strokes.Transform(matrix, applyToStylusTip: false);
+            foreach (var linkedNote in notes) UpdateNote(linkedNote);
+        }, IsInk: true);
+        return true;
+    }
+
+    internal void DragTo(Point at)
+    {
+        if (drag is not { } gesture) return;
+        var offset = at - gesture.Start;
+        if (!gesture.StartedMoving && offset.Length < 3 * uiScale) return;
+        gesture.StartedMoving = true;
+        var bounds = gesture.Bounds;
+        offset.X = Math.Clamp(offset.X, Math.Min(0, -bounds.Left), Math.Max(0, image.PixelWidth - bounds.Right));
+        offset.Y = Math.Clamp(offset.Y, Math.Min(0, -bounds.Top), Math.Max(0, image.PixelHeight - bounds.Bottom));
+        if (offset == gesture.Offset) return;
+        gesture.Translate(offset - gesture.Offset);
+        gesture.Offset = offset;
+    }
+
+    internal void FinishDrag()
+    {
+        var gesture = drag;
+        drag = null;
+        dragDevice = null;
+        if (gesture is null || gesture.Offset.LengthSquared == 0) return;
+        if (gesture.IsInk) PushUndo(null, () => gesture.Translate(-gesture.Offset));
+        MarkChanged();
+        if (tool != Tool.Move) return;
+        var version = toolVersion;
+        // Return to ink after the pen-up and capture-loss events have completed.
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+        {
+            if (IsLoaded && tool == Tool.Move && toolVersion == version && drag is null)
+                SetTool(Tool.Draw, gesture.IsInk ? "Mark moved. Back to drawing." : "Note moved. Back to drawing.");
+        });
+    }
+
+    private void ReleaseDrag()
+    {
+        var device = dragDevice;
+        FinishDrag();
+        if (device is StylusDevice pen && pen.Captured == ImageLayer) pen.Capture(null);
+        if (device is MouseDevice mouse && mouse.Captured == ImageLayer) mouse.Capture(null);
+    }
+
+    private void WireDragInput()
+    {
+        ImageLayer.PreviewStylusDown += (_, e) =>
+        {
+            if (e.Inverted || !BeginDrag(e.OriginalSource, e.GetPosition(ImageLayer))) return;
+            e.Handled = true;
+            if (e.StylusDevice.Capture(ImageLayer)) dragDevice = e.StylusDevice;
+            else FinishDrag();
+        };
+        ImageLayer.PreviewStylusMove += (_, e) =>
+        {
+            if (e.StylusDevice != dragDevice) return;
+            DragTo(e.GetPosition(ImageLayer));
             e.Handled = true;
         };
-        box.PreviewStylusMove += (_, e) => { if (start is not null && box.IsStylusCaptured) { Move(e.GetPosition(NotesLayer)); e.Handled = true; } };
-        box.PreviewStylusUp += (_, e) => { if (start is null) return; box.ReleaseStylusCapture(); End(); e.Handled = true; };
-        box.LostStylusCapture += (_, _) => End();
-        box.LostMouseCapture += (_, _) => End();
-
-        box.PreviewMouseLeftButtonDown += (_, e) =>
+        ImageLayer.PreviewStylusUp += (_, e) =>
         {
-            if (e.StylusDevice is not null) { if (start is not null) e.Handled = true; return; }
-            if (!Grabbable(e.OriginalSource)) return;
-            Begin(e.GetPosition(NotesLayer));
-            box.CaptureMouse();
+            if (e.StylusDevice != dragDevice) return;
+            DragTo(e.GetPosition(ImageLayer));
+            e.Handled = true;
+            ReleaseDrag();
+        };
+        ImageLayer.LostStylusCapture += (_, e) =>
+        {
+            if (e.StylusDevice == dragDevice && e.StylusDevice.Captured != ImageLayer) FinishDrag();
+        };
+        ImageLayer.PreviewMouseLeftButtonDown += (_, e) =>
+        {
+            if (e.StylusDevice is not null || !BeginDrag(e.OriginalSource, e.GetPosition(ImageLayer))) return;
+            e.Handled = true;
+            if (e.MouseDevice.Capture(ImageLayer)) dragDevice = e.MouseDevice;
+            else FinishDrag();
+        };
+        ImageLayer.PreviewMouseMove += (_, e) =>
+        {
+            if (e.StylusDevice is not null || e.MouseDevice != dragDevice) return;
+            DragTo(e.GetPosition(ImageLayer));
             e.Handled = true;
         };
-        box.PreviewMouseMove += (_, e) => { if (e.StylusDevice is null && start is not null && box.IsMouseCaptured) Move(e.GetPosition(NotesLayer)); };
-        box.PreviewMouseLeftButtonUp += (_, e) =>
+        ImageLayer.PreviewMouseLeftButtonUp += (_, e) =>
         {
-            if (e.StylusDevice is not null || start is null) return;
-            box.ReleaseMouseCapture(); End(); e.Handled = true;
+            if (e.StylusDevice is not null || e.MouseDevice != dragDevice) return;
+            DragTo(e.GetPosition(ImageLayer));
+            e.Handled = true;
+            ReleaseDrag();
         };
+        ImageLayer.LostMouseCapture += (_, e) =>
+        {
+            if (e.MouseDevice == dragDevice && e.MouseDevice.Captured != ImageLayer) FinishDrag();
+        };
+        Deactivated += (_, _) => ReleaseDrag();
     }
 
     private void RemoveNote(Note note)
@@ -454,7 +544,7 @@ public partial class Editor : Window
         NotesLayer.Children.Remove(note.Badge);
         NotesLayer.Children.Remove(note.Leader);
         notes.Remove(note);
-        exported = false;
+        MarkChanged();
         Renumber();
     }
 
@@ -526,6 +616,79 @@ public partial class Editor : Window
         StatusPanel.Margin = top ? new Thickness(0, 14, 0, 0) : new Thickness(0, 0, 0, 14);
     }
 
+    // ---------- local recovery ----------
+
+    private void MarkChanged()
+    {
+        revision++;
+        exported = false;
+        draftDirty = true;
+        if (!draftTimer.IsEnabled) draftTimer.Start();
+    }
+
+    private bool SaveDraft()
+    {
+        draftTimer.Stop();
+        if (!draftDirty) return true;
+        try
+        {
+            if (HasMarks)
+            {
+                var ids = Markup.Strokes.Select((stroke, index) => (stroke, index))
+                    .ToDictionary(entry => entry.stroke, entry => entry.index);
+                int[] Links(IEnumerable<Stroke> strokes) => strokes.Where(ids.ContainsKey).Select(s => ids[s]).ToArray();
+                var source = review is null ? null : new DraftReview(review.Name, review.SourcePath, review.Sha256, review.Project);
+                var records = notes.Select(n => new DraftNote(n.Position.X, n.Position.Y, n.Text.Text,
+                    n.Color.ToString(), Links(n.Strokes))).ToArray();
+                draft.Save(image, Markup.Strokes, new DraftState(source, records, Links(LastMark())));
+            }
+            else draft.Delete();
+            draftDirty = false;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            SetStatus("Could not save a local draft. Your marks are still open.", true);
+            return false;
+        }
+    }
+
+    internal static Editor Recover(AnnotationDraft draft, Handoff handoff, Int32Rect? placement)
+    {
+        var (source, strokes, state) = draft.Load();
+        var review = state.Review is { } info
+            ? new ReviewSource(info.Name, info.SourcePath, info.Sha256, source, info.Project) : null;
+        var editor = new Editor(source, handoff, placement, review, draft);
+        editor.suppress = true;
+        editor.Markup.Strokes.Add(strokes);
+        editor.suppress = false;
+        List<Stroke> Links(int[] ids) => ids.Select(i => strokes[i]).ToList();
+        foreach (var note in state.Notes)
+            editor.CreateNote(new Point(note.X, note.Y), Links(note.Strokes),
+                (Color)ColorConverter.ConvertFromString(note.Color), note.Text);
+        editor.pending.AddRange(Links(state.Pending));
+        editor.SetStatus("Draft recovered. Keep drawing or export when ready.");
+        return editor;
+    }
+
+    private void MarkExported(long savedRevision)
+    {
+        if (revision != savedRevision) return;
+        exported = true;
+        draftDirty = false;
+        draftTimer.Stop();
+        DeleteDraft();
+    }
+
+    private void DeleteDraft()
+    {
+        try { draft.Delete(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            SetStatus("The local recovery draft could not be removed.", true);
+        }
+    }
+
     // ---------- export ----------
 
     internal IReadOnlyList<NoteRecord> NoteRecords() => notes.Select((n, i) =>
@@ -582,9 +745,11 @@ public partial class Editor : Window
         if (!HasMarks) { SetStatus("Draw a mark or add a note first.", true); return; }
         try
         {
+            ReleaseDrag();
+            var savedRevision = revision;
             var bytes = RenderPng();
             ClipboardPng.SetPng(bytes);
-            exported = true;
+            MarkExported(savedRevision);
             SetStatus("Copied. Paste it into any agent.");
             CloseSoon(TimeSpan.FromMilliseconds(700));
         }
@@ -619,14 +784,17 @@ public partial class Editor : Window
         }
         await Run(async () =>
         {
+            ReleaseDrag();
+            var savedRevision = revision;
             var export = Export.Save(review, image, NoteRecords(), RenderPng());
             var agent = Agent;
             Outbox.Enqueue(handoff, export, NoteRecords(), review, agent);
-            exported = true; // saved durably; delivery continues in the background if this attempt cannot finish
+            MarkExported(savedRevision); // saved durably; delivery continues in the background if this attempt cannot finish
             SetStatus($"Sending to {Handoff.Name(agent)}…");
             var (result, message) = await Outbox.TrySend(export.Folder);
             SetStatus(message, result == SendResult.Failed);
-            if (result != SendResult.Failed) CloseSoon(TimeSpan.FromSeconds(result == SendResult.Sent ? 2.5 : 4));
+            if (result != SendResult.Failed && revision == savedRevision)
+                CloseSoon(TimeSpan.FromSeconds(result == SendResult.Sent ? 2.5 : 4));
         });
     }
 
@@ -636,10 +804,12 @@ public partial class Editor : Window
         if (!HasMarks) { SetStatus("Draw a mark or add a note first.", true); return; }
         await Run(async () =>
         {
+            ReleaseDrag();
+            var savedRevision = revision;
             var export = Export.Save(review, image, NoteRecords(), RenderPng());
             SetStatus("Saving review…");
             await project.Deliver(export);
-            exported = true;
+            MarkExported(savedRevision);
             SetStatus($"Saved on {project.Host} and this PC.");
         });
     }
@@ -647,8 +817,13 @@ public partial class Editor : Window
     private void CloseSoon(TimeSpan delay)
     {
         if (!CloseAfterExport) return;
+        var savedRevision = revision;
         var timer = new DispatcherTimer { Interval = delay };
-        timer.Tick += (_, _) => { timer.Stop(); Close(); };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            if (revision == savedRevision) Close();
+        };
         timer.Start();
     }
 
@@ -684,10 +859,22 @@ public partial class Editor : Window
     protected override void OnClosing(CancelEventArgs e)
     {
         if (busy) { e.Cancel = true; return; }
+        ReleaseDrag();
         if (!exported && HasMarks && MessageBox.Show(this, "Discard these marks and notes?", "Annotate-to-Agent",
                 MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
+        {
             e.Cancel = true;
+            SaveDraft();
+        }
         base.OnClosing(e);
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        draftTimer.Stop();
+        try { DeleteDraft(); }
+        finally { draft.Dispose(); }
+        base.OnClosed(e);
     }
 
     internal void DiscardForTest() => exported = true;

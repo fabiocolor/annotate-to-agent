@@ -2,6 +2,7 @@
 # Build Annotate-to-Agent on Linux and deploy it to a Windows pen device (such as a Surface) over SSH.
 #
 #   scripts/deploy-surface.sh            build, test on the Surface (bot dry run), install, restart tray app
+#   scripts/deploy-surface.sh --offline  build, test the editor, install without clipboard or delivery tests
 #   scripts/deploy-surface.sh --test     build and test only
 #   scripts/deploy-surface.sh --live     also send ONE real annotation to @bot (creates a T3 thread)
 #
@@ -62,6 +63,7 @@ PS
 
 echo "== test in the desktop session"
 args='--clipboard --bot dry --note "Deploy check"'
+[ "$mode" = --offline ] && args=''
 [ "$mode" = --live ] && args='--bot live --note "Deploy check: open the image and reply with only the background colour and the colour of the drawn mark."'
 result=$(in_session "%LOCALAPPDATA%\\Temp\\annotate-stage\\tests\\AnnotateToAgent.Tests.exe $args")
 echo "$result"
@@ -69,19 +71,21 @@ grep -q '^exit: 0' <<<"$result" || { echo "Tests failed; nothing installed." >&2
 
 # Test runs leave exports behind. A dry run's is parked but unsent, and the tray app would send it
 # for real, so delete every export the tests made.
-removed=$(ps <<'PS'
+if [ "$mode" != --offline ]; then
+  removed=$(ps <<'PS'
 $cutoff=(Get-Date).AddMinutes(-10)
 Get-ChildItem "$env:LOCALAPPDATA\AnnotateToAgent\exports" -Directory -ErrorAction SilentlyContinue |
   Where-Object { $_.CreationTime -gt $cutoff -and (Get-Content (Join-Path $_.FullName "$($_.Name).json") -Raw -ErrorAction SilentlyContinue) -match 'Deploy check|Make this title larger' } |
   ForEach-Object { Remove-Item $_.FullName -Recurse -Force; "removed test export $($_.Name)" }
 PS
 )
-echo "$removed"
-# Their parked images in this machine's inbox go too; skip in live mode, where a real thread links to it.
-if [ "$mode" != --live ]; then
-  for id in $(grep -o '[0-9a-f]\{32\}' <<<"$removed"); do
-    rm -f "$HOME/.local/share/annotate-to-agent/inbox/$id".{png,json}
-  done
+  echo "$removed"
+  # Their parked images in this machine's inbox go too; skip in live mode, where a real thread links to it.
+  if [ "$mode" != --live ]; then
+    for id in $(grep -o '[0-9a-f]\{32\}' <<<"$removed"); do
+      rm -f "$HOME/.local/share/annotate-to-agent/inbox/$id".{png,json}
+    done
+  fi
 fi
 [ "$mode" = --test ] || [ "$mode" = --live ] && { echo "Not installed (mode $mode)."; exit 0; }
 
@@ -99,7 +103,10 @@ public static class W {
   [DllImport("user32")] static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
   public static bool EditorOpen(uint pid) { bool found=false; EnumWindows((h,l)=>{ uint p; GetWindowThreadProcessId(h,out p);
-    if (p==pid && IsWindowVisible(h)) { var s=new StringBuilder(64); GetWindowText(h,s,64); if (s.ToString()=="Annotate-to-Agent") found=true; } return true; }, IntPtr.Zero); return found; }
+    if (p==pid && IsWindowVisible(h)) {
+      var s=new StringBuilder(64); GetWindowText(h,s,64); var title=s.ToString();
+      if (title.StartsWith("Annotate-to-Agent", StringComparison.Ordinal) || title=="Recover annotation") found=true;
+    } return true; }, IntPtr.Zero); return found; }
 }
 "@
 $dir="$env:LOCALAPPDATA\Programs\Annotate-to-Agent"
