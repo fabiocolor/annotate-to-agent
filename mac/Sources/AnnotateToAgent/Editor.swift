@@ -12,6 +12,7 @@ enum Ink: String, CaseIterable {
 }
 
 struct Stroke {
+    var id = UUID()
     var points: [CGPoint]   // image pixels
     var ink: Ink
     var width: CGFloat      // image pixels
@@ -35,9 +36,13 @@ final class NoteView: NSView {
     private let grip = NSTextField(labelWithString: "")
     private let close = NSButton(title: "✕", target: nil, action: nil)
     var onMove: (() -> Void)?
+    var onDragEnd: (() -> Void)?
+    var onEdit: (() -> Void)?
     var onDelete: ((NoteView) -> Void)?
     private var dragStart: (mouse: CGPoint, origin: CGPoint)?
     var pixelsPerPoint: CGFloat = 1
+    /// With ✋ Move the whole box drags, not just its grip.
+    var moveAnywhere = false { didSet { window?.invalidateCursorRects(for: self) } }
 
     static let size = NSSize(width: 280, height: 120)
 
@@ -74,6 +79,18 @@ final class NoteView: NSView {
         text.isAutomaticQuoteSubstitutionEnabled = false
         scroll.documentView = text
         addSubview(scroll)
+        NotificationCenter.default.addObserver(forName: NSText.didChangeNotification, object: text, queue: .main) { [weak self] _ in
+            self?.onEdit?()
+        }
+    }
+
+    /// The grip (and, in Move, the whole box) belongs to the note itself, so it drags; ✕ still works.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard frame.contains(point) else { return nil }
+        let local = convert(point, from: superview)
+        if close.frame.contains(local) { return super.hitTest(point) }
+        if moveAnywhere || local.y >= bounds.height - 30 { return self }
+        return super.hitTest(point)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -92,8 +109,15 @@ final class NoteView: NSView {
         onMove?()
     }
 
-    override func mouseUp(with event: NSEvent) { dragStart = nil }
-    override func resetCursorRects() { addCursorRect(NSRect(x: 0, y: bounds.height - 30, width: bounds.width - 32, height: 30), cursor: .openHand) }
+    override func mouseUp(with event: NSEvent) {
+        guard let start = dragStart else { return }
+        dragStart = nil
+        if origin != start.origin { onDragEnd?() }
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(moveAnywhere ? bounds : NSRect(x: 0, y: bounds.height - 30, width: bounds.width - 32, height: 30), cursor: .openHand)
+    }
 }
 
 /// The frozen screen, the strokes and the notes. Coordinates are image pixels; the view is flipped
@@ -103,9 +127,20 @@ final class Canvas: NSView {
     var ink: Ink = .red
     var erasing = false
     var noteArmed = false { didSet { NSCursor.crosshair.set() } }
+    /// ✋ Move: drag a mark (with the strokes of its note) or a whole note box.
+    var moving = false {
+        didSet {
+            for n in notes { n.moveAnywhere = moving }
+            if moving { NSCursor.openHand.set() } else { NSCursor.arrow.set() }
+        }
+    }
     private(set) var strokes: [Stroke] = []
     private(set) var notes: [NoteView] = []
-    private var undoStack: [(added: [Stroke], removed: [Stroke])] = []
+    private enum UndoStep { case strokes(added: [Stroke], removed: [Stroke]), move(ids: Set<UUID>, by: CGVector) }
+    private var undoStack: [UndoStep] = []
+    private var inkDrag: (ids: Set<UUID>, start: CGPoint, bounds: CGRect, offset: CGVector)?
+    /// Called after a Move drag lands, to go back to drawing.
+    var moveDone: ((String) -> Void)?
     private var current: Stroke?
     private var downAt = Date(), downPoint = CGPoint.zero, moved = false
     private var holdTimer: Timer?
@@ -139,6 +174,7 @@ final class Canvas: NSView {
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         let p = imagePoint(event)
+        if moving { _ = beginMove(at: p); return }
         if noteArmed { noteArmed = false; placeNote(at: p); return }
         if erasing { erase(at: p); return }
         downAt = Date(); downPoint = p; moved = false
@@ -157,6 +193,7 @@ final class Canvas: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        if inkDrag != nil { move(to: imagePoint(event)); return }
         if erasing { erase(at: imagePoint(event)); return }
         guard current != nil else { return }
         let p = imagePoint(event)
@@ -167,6 +204,11 @@ final class Canvas: NSView {
 
     override func mouseUp(with event: NSEvent) {
         holdTimer?.invalidate()
+        if inkDrag != nil {
+            move(to: imagePoint(event))
+            if endMove() { moveDone?("Mark moved. Back to drawing.") }
+            return
+        }
         guard var stroke = current else { return }
         current = nil
         if !moved {
@@ -183,7 +225,7 @@ final class Canvas: NSView {
         }
         stroke.at = Date()
         strokes.append(stroke)
-        undoStack.append(([stroke], []))
+        undoStack.append(.strokes(added: [stroke], removed: []))
         needsDisplay = true
         changed?()
     }
@@ -195,19 +237,71 @@ final class Canvas: NSView {
                 && s.points.contains { hypot($0.x - p.x, $0.y - p.y) < reach + s.width }
         }
         guard !hit.isEmpty else { return }
-        strokes.removeAll { s in hit.contains { $0.at == s.at && $0.points.first == s.points.first } }
-        undoStack.append(([], hit))
+        let ids = Set(hit.map(\.id))
+        strokes.removeAll { ids.contains($0.id) }
+        undoStack.append(.strokes(added: [], removed: hit))
         needsDisplay = true
         changed?()
     }
 
     func undo() {
         guard let step = undoStack.popLast() else { return }
-        strokes.removeAll { s in step.added.contains { $0.at == s.at && $0.points.first == s.points.first } }
-        strokes.append(contentsOf: step.removed)
-        strokes.sort { $0.at < $1.at }
+        switch step {
+        case let .strokes(added, removed):
+            let ids = Set(added.map(\.id))
+            strokes.removeAll { ids.contains($0.id) }
+            strokes.append(contentsOf: removed)
+            strokes.sort { $0.at < $1.at }
+        case let .move(ids, by):
+            translate(ids, by: CGVector(dx: -by.dx, dy: -by.dy))
+        }
         needsDisplay = true
         changed?()
+    }
+
+    // MARK: Move
+
+    /// Starts dragging the mark under `p`: every stroke of that mark moves together. False if none is near.
+    func beginMove(at p: CGPoint) -> Bool {
+        let reach = 24 * pixelsPerPoint
+        guard let hit = strokes.last(where: { s in
+            s.bounds.insetBy(dx: -reach, dy: -reach).contains(p)
+                && s.points.contains { hypot($0.x - p.x, $0.y - p.y) < reach + s.width }
+        }) else { return false }
+        let group = strokes.filter { $0.mark == hit.mark }
+        let bounds = group.dropFirst().reduce(group[0].bounds) { $0.union($1.bounds) }
+        inkDrag = (Set(group.map(\.id)), p, bounds, .zero)
+        return true
+    }
+
+    /// Moves the dragged mark so it follows `p`, kept inside the image.
+    func move(to p: CGPoint) {
+        guard var drag = inkDrag else { return }
+        var dx = p.x - drag.start.x, dy = p.y - drag.start.y
+        if drag.offset == .zero && hypot(dx, dy) < 3 * pixelsPerPoint { return }
+        let w = CGFloat(image.width), h = CGFloat(image.height), b = drag.bounds
+        dx = min(max(dx, min(0, -b.minX)), max(0, w - b.maxX))
+        dy = min(max(dy, min(0, -b.minY)), max(0, h - b.maxY))
+        translate(drag.ids, by: CGVector(dx: dx - drag.offset.dx, dy: dy - drag.offset.dy))
+        drag.offset = CGVector(dx: dx, dy: dy)
+        inkDrag = drag
+        needsDisplay = true
+    }
+
+    /// Ends the drag. True if the mark moved (recorded for Undo).
+    func endMove() -> Bool {
+        guard let drag = inkDrag else { return false }
+        inkDrag = nil
+        guard drag.offset != .zero else { return false }
+        undoStack.append(.move(ids: drag.ids, by: drag.offset))
+        changed?()
+        return true
+    }
+
+    private func translate(_ ids: Set<UUID>, by v: CGVector) {
+        for i in strokes.indices where ids.contains(strokes[i].id) {
+            strokes[i].points = strokes[i].points.map { CGPoint(x: $0.x + v.dx, y: $0.y + v.dy) }
+        }
     }
 
     // MARK: Notes
@@ -223,16 +317,56 @@ final class Canvas: NSView {
         let linked = Set(notes.compactMap(\.mark))
         let mark = strokes.reversed().first { !linked.contains($0.mark) }?.mark
         let ink = mark.flatMap { m in strokes.first { $0.mark == m }?.ink } ?? self.ink
-        let note = NoteView(number: notes.count + 1, ink: ink, mark: mark, origin: p)
-        note.onMove = { [weak self] in self?.layoutNotes() }
-        note.onDelete = { [weak self] n in self?.deleteNote(n) }
-        notes.append(note)
-        addSubview(note)
-        layoutNotes()
+        let note = addNote(origin: p, ink: ink, mark: mark, text: "")
         window?.makeFirstResponder(note.text)
         status?(mark == nil ? "Note \(note.number). Type or dictate (press fn twice)." :
                     "Note \(note.number), linked to the last mark. Type or dictate (press fn twice).")
         changed?()
+    }
+
+    @discardableResult
+    private func addNote(origin: CGPoint, ink: Ink, mark: Int?, text: String) -> NoteView {
+        let note = NoteView(number: notes.count + 1, ink: ink, mark: mark, origin: origin)
+        note.text.string = text
+        note.moveAnywhere = moving
+        note.onMove = { [weak self] in self?.layoutNotes() }
+        note.onDragEnd = { [weak self] in
+            guard let self else { return }
+            self.changed?()
+            if self.moving { self.moveDone?("Note moved. Back to drawing.") }
+        }
+        note.onEdit = { [weak self] in self?.changed?() }
+        note.onDelete = { [weak self] n in self?.deleteNote(n) }
+        notes.append(note)
+        addSubview(note)
+        layoutNotes()
+        return note
+    }
+
+    // MARK: Draft
+
+    func draftState() -> DraftState {
+        DraftState(
+            strokes: strokes.map { s in
+                DraftStroke(id: s.id, points: s.points.map { [Double($0.x), Double($0.y)] }, ink: s.ink.rawValue,
+                            width: Double(s.width), at: s.at, mark: s.mark)
+            },
+            notes: notes.map { n in
+                DraftNote(x: Double(n.origin.x), y: Double(n.origin.y), text: n.text.string, ink: n.ink.rawValue, mark: n.mark)
+            },
+            nextMark: nextMark)
+    }
+
+    func restore(_ state: DraftState) {
+        strokes = state.strokes.map { d in
+            Stroke(id: d.id, points: d.points.map { CGPoint(x: $0[0], y: $0[1]) }, ink: Ink(rawValue: d.ink) ?? .red,
+                   width: CGFloat(d.width), at: d.at, mark: d.mark)
+        }
+        nextMark = max(state.nextMark, (strokes.map(\.mark).max() ?? -1) + 1)
+        for d in state.notes {
+            addNote(origin: CGPoint(x: d.x, y: d.y), ink: Ink(rawValue: d.ink) ?? .red, mark: d.mark, text: d.text)
+        }
+        needsDisplay = true
     }
 
     private func deleteNote(_ note: NoteView) {
@@ -375,22 +509,34 @@ final class Editor: NSObject, NSWindowDelegate {
     private var agentIndex = 0
     private var busy = false
     private var exported = false
+    private let draft: AnnotationDraft
+    private var draftTimer: Timer?
+    private var draftDirty = false
+    private var revision = 0
     private let status = NSTextField(labelWithString: "")
     private let statusPanel = NSVisualEffectView()
     private var inkButtons: [Ink: NSButton] = [:]
     private let eraseButton = NSButton(title: "Erase", target: nil, action: nil)
+    private let moveButton = NSButton(title: "✋ Move", target: nil, action: nil)
     private let undoButton = NSButton(title: "Undo", target: nil, action: nil)
     private let agentButton = NSButton(title: "", target: nil, action: nil)
     private let threadButton = NSButton(title: "New thread", target: nil, action: nil)
+    private let saveButton = NSButton(title: "Save review", target: nil, action: nil)
+    /// Set when reviewing an image instead of a frozen screen.
+    let review: ReviewSource?
     private let toolbar = NSVisualEffectView()
     var onClose: (() -> Void)?
 
     static let hint = "Draw with the pen or mouse. Press and hold still, or tap ＋ Note, to add a note."
 
-    init(image: CGImage, screen: NSScreen, handoff: Handoff) {
+    /// `draft` and `state` reopen a saved draft; otherwise a new draft starts with the first mark.
+    init(image: CGImage, screen: NSScreen, handoff: Handoff, review: ReviewSource? = nil,
+         draft: AnnotationDraft? = nil, state: DraftState? = nil) {
         self.handoff = handoff
+        self.review = review
+        self.draft = draft ?? AnnotationDraft.create()
         window = EditorWindow(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: false, screen: screen)
-        canvas = Canvas(image: image, frame: NSRect(origin: .zero, size: screen.frame.size))
+        canvas = Canvas(image: image, frame: Editor.fit(image, in: screen.frame.size, review: review != nil))
         super.init()
         window.level = .screenSaver
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
@@ -400,15 +546,21 @@ final class Editor: NSObject, NSWindowDelegate {
         window.setFrame(screen.frame, display: false)
         window.onEscape = { [weak self] in self?.escape() }
         let root = NSView(frame: NSRect(origin: .zero, size: screen.frame.size))
-        canvas.autoresizingMask = [.width, .height]
+        canvas.autoresizingMask = review == nil ? [.width, .height] : [.minXMargin, .maxXMargin, .minYMargin, .maxYMargin]
+        if let review { window.title = "Annotate-to-Agent — \(review.name)" }
         root.addSubview(canvas)
         window.contentView = root
-        canvas.changed = { [weak self] in self?.refresh() }
         canvas.status = { [weak self] in self?.setStatus($0) }
+        canvas.moveDone = { [weak self] in self?.setMoving(false, status: $0) }
         buildToolbar(in: root)
         buildStatus(in: root)
         showAgent()
         setStatus(Editor.hint)
+        if let state {
+            canvas.restore(state)
+            setStatus("Draft recovered. Keep drawing or export when ready.")
+        }
+        canvas.changed = { [weak self] in self?.markChanged() }
         refresh()
     }
 
@@ -444,7 +596,10 @@ final class Editor: NSObject, NSWindowDelegate {
         eraseButton.bezelStyle = .rounded; eraseButton.controlSize = .large; eraseButton.setButtonType(.pushOnPushOff)
         undoButton.target = self; undoButton.action = #selector(undo)
         undoButton.bezelStyle = .rounded; undoButton.controlSize = .large
-        views += [eraseButton, undoButton]
+        moveButton.target = self; moveButton.action = #selector(toggleMove)
+        moveButton.bezelStyle = .rounded; moveButton.controlSize = .large; moveButton.setButtonType(.pushOnPushOff)
+        moveButton.toolTip = "Drag a mark or note. Click again to draw."
+        views += [moveButton, eraseButton, undoButton]
         let divider = NSBox(); divider.boxType = .separator
         views.append(divider)
         views.append(button("Copy", #selector(copyImage), tip: "Copy the marked image to paste into an agent"))
@@ -454,7 +609,11 @@ final class Editor: NSObject, NSWindowDelegate {
         agentButton.isHidden = handoff.agents.count < 2
         threadButton.target = self; threadButton.action = #selector(newThread)
         threadButton.bezelStyle = .rounded; threadButton.controlSize = .large; threadButton.keyEquivalent = ""
-        views += [agentButton, threadButton, button("✕", #selector(closeEditor), tip: "Close (Esc)")]
+        saveButton.target = self; saveButton.action = #selector(saveReview)
+        saveButton.bezelStyle = .rounded; saveButton.controlSize = .large
+        saveButton.toolTip = "Upload the marked image and notes to the project's review folder"
+        saveButton.isHidden = review?.project == nil
+        views += [saveButton, agentButton, threadButton, button("✕", #selector(closeEditor), tip: "Close (Esc)")]
         let stack = NSStackView(views: views)
         stack.orientation = .horizontal
         stack.spacing = 6
@@ -515,6 +674,48 @@ final class Editor: NSObject, NSWindowDelegate {
         undoButton.isEnabled = canvas.canUndo
     }
 
+    // MARK: Local recovery
+
+    private func markChanged() {
+        revision += 1
+        exported = false
+        draftDirty = true
+        refresh()
+        if draftTimer == nil {
+            draftTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: false) { [weak self] _ in self?.saveDraft() }
+        }
+    }
+
+    @discardableResult
+    private func saveDraft() -> Bool {
+        draftTimer?.invalidate(); draftTimer = nil
+        guard draftDirty else { return true }
+        do {
+            if canvas.hasMarks {
+                var state = canvas.draftState()
+                state.review = review?.draftInfo
+                try draft.save(image: canvas.image, state: state)
+            } else { try draft.delete() }
+            draftDirty = false
+            return true
+        } catch {
+            setStatus("Could not save a local draft. Your marks are still open.", error: true)
+            return false
+        }
+    }
+
+    private func markExported(_ savedRevision: Int) {
+        guard revision == savedRevision else { return }
+        exported = true
+        draftDirty = false
+        draftTimer?.invalidate(); draftTimer = nil
+        deleteDraft()
+    }
+
+    private func deleteDraft() {
+        do { try draft.delete() } catch { setStatus("The local recovery draft could not be removed.", error: true) }
+    }
+
     private var agent: String { handoff.agents[agentIndex % handoff.agents.count] }
 
     private func showAgent() {
@@ -534,18 +735,34 @@ final class Editor: NSObject, NSWindowDelegate {
         canvas.ink = ink
         canvas.erasing = false
         eraseButton.state = .off
+        if canvas.moving { setMoving(false, status: Editor.hint) }
         for (k, b) in inkButtons { b.state = k == ink ? .on : .off }
         window.makeFirstResponder(canvas)
     }
 
     @objc private func armNote() {
+        setMoving(false)
         canvas.noteArmed = true
         canvas.erasing = false
         eraseButton.state = .off
         setStatus("Click where the note goes.")
     }
 
+    @objc private func toggleMove() { setMoving(moveButton.state == .on) }
+
+    private func setMoving(_ on: Bool, status text: String? = nil) {
+        if on { canvas.erasing = false; canvas.noteArmed = false; eraseButton.state = .off }
+        canvas.moving = on
+        moveButton.state = on ? .on : .off
+        saveDraft()
+        if let text { setStatus(text) }
+        else if on { setStatus("Drag a mark or note. Click ✋ Move again or choose a colour to draw.") }
+        else { setStatus(Editor.hint) }
+        window.makeFirstResponder(canvas)
+    }
+
     @objc private func toggleErase() {
+        if eraseButton.state == .on { setMoving(false) }
         canvas.erasing = eraseButton.state == .on
         setStatus(canvas.erasing ? "Erase: click or drag over a stroke." : Editor.hint)
     }
@@ -559,7 +776,7 @@ final class Editor: NSObject, NSWindowDelegate {
         board.clearContents()
         board.setData(png, forType: .png)
         if let image = NSImage(data: png), let tiff = image.tiffRepresentation { board.setData(tiff, forType: .tiff) }
-        exported = true
+        markExported(revision)
         setStatus("Copied. Paste it into any agent.")
         closeSoon(0.7)
     }
@@ -573,11 +790,12 @@ final class Editor: NSObject, NSWindowDelegate {
         guard !busy, let png = canvas.renderPng() else { return }
         busy = true
         toolbar.alphaValue = 0.5
-        let agent = self.agent, handoff = self.handoff
+        let agent = self.agent, handoff = self.handoff, savedRevision = revision
         do {
-            let export = try Export.save(png: png, width: canvas.image.width, height: canvas.image.height, notes: notes)
-            try Outbox.enqueue(handoff, export: export, notes: notes, agent: agent)
-            exported = true // saved durably; delivery continues in the background if this attempt cannot finish
+            let export = try Export.save(png: png, width: canvas.image.width, height: canvas.image.height, notes: notes,
+                                         source: review)
+            try Outbox.enqueue(handoff, export: export, notes: notes, agent: agent, review: review)
+            markExported(savedRevision) // saved durably; delivery continues in the background if this attempt cannot finish
             setStatus("Sending to \(Handoff.name(agent))…")
             DispatchQueue.global().async {
                 let (result, message) = Outbox.trySend(export.folder)
@@ -585,7 +803,7 @@ final class Editor: NSObject, NSWindowDelegate {
                     self.busy = false
                     self.toolbar.alphaValue = 1
                     self.setStatus(message, error: result == .failed)
-                    if result != .failed { self.closeSoon(result == .sent ? 2.5 : 4) }
+                    if result != .failed && self.revision == savedRevision { self.closeSoon(result == .sent ? 2.5 : 4) }
                 }
             }
         } catch {
@@ -595,11 +813,56 @@ final class Editor: NSObject, NSWindowDelegate {
         }
     }
 
+    /// Closes after a successful export, unless something was drawn or typed since.
+    /// A frozen screen fills the display. A reviewed image keeps its proportions, centred.
+    static func fit(_ image: CGImage, in size: NSSize, review: Bool) -> NSRect {
+        guard review else { return NSRect(origin: .zero, size: size) }
+        let scale = min(size.width / CGFloat(image.width), size.height / CGFloat(image.height))
+        let w = CGFloat(image.width) * scale, h = CGFloat(image.height) * scale
+        return NSRect(x: (size.width - w) / 2, y: (size.height - h) / 2, width: w, height: h)
+    }
+
+    @objc private func saveReview() {
+        guard let review, let project = review.project, !busy else { return }
+        guard canvas.hasMarks else { setStatus("Draw a mark or add a note first.", error: true); return }
+        guard let png = canvas.renderPng() else { setStatus("Could not render the image.", error: true); return }
+        let notes = canvas.records(), savedRevision = revision
+        busy = true
+        toolbar.alphaValue = 0.5
+        setStatus("Saving review…")
+        do {
+            let export = try Export.save(png: png, width: canvas.image.width, height: canvas.image.height, notes: notes,
+                                         source: review)
+            DispatchQueue.global().async {
+                let error = Result { try project.deliver(export) }.failure
+                DispatchQueue.main.async {
+                    self.busy = false
+                    self.toolbar.alphaValue = 1
+                    if let error {
+                        self.setStatus((error as? DeliveryError)?.message ?? "Could not save the review.", error: true)
+                    } else {
+                        self.markExported(savedRevision)
+                        self.setStatus("Saved on \(project.host) and this Mac.")
+                    }
+                }
+            }
+        } catch {
+            busy = false
+            toolbar.alphaValue = 1
+            setStatus((error as? DeliveryError)?.message ?? "Could not save the review.", error: true)
+        }
+    }
+
     private func closeSoon(_ delay: TimeInterval) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.finish() }
+        let savedRevision = revision
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.revision == savedRevision else { return }
+            self.finish()
+        }
     }
 
     private func escape() {
+        if canvas.moving { setMoving(false); return }
         if canvas.noteArmed { canvas.noteArmed = false; setStatus(Editor.hint); return }
         closeEditor()
     }
@@ -614,15 +877,22 @@ final class Editor: NSObject, NSWindowDelegate {
             alert.addButton(withTitle: "Cancel")
             let answer = alert.runModal()
             window.level = .screenSaver
-            guard answer == .alertFirstButtonReturn else { window.makeKeyAndOrderFront(nil); return }
+            guard answer == .alertFirstButtonReturn else { saveDraft(); window.makeKeyAndOrderFront(nil); return }
         }
         finish()
     }
 
+    /// An explicit close (after export or Discard) removes the draft; only an unexpected exit keeps it.
     private func finish() {
         guard window.isVisible else { return }
+        draftTimer?.invalidate(); draftTimer = nil
+        deleteDraft()
         window.orderOut(nil)
         window.close()
         onClose?()
     }
+}
+
+private extension Result {
+    var failure: Failure? { if case let .failure(error) = self { return error } else { return nil } }
 }

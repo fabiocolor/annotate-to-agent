@@ -85,13 +85,13 @@ struct Export {
     var png: String { "\(id).png" }
     var json: String { "\(id).json" }
 
-    static func save(png: Data, width: Int, height: Int, notes: [NoteRecord]) throws -> Export {
+    static func save(png: Data, width: Int, height: Int, notes: [NoteRecord], source: ReviewSource? = nil) throws -> Export {
         let id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         let folder = AppPaths.exports.appendingPathComponent(id, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try png.write(to: folder.appendingPathComponent("\(id).png"))
-        let metadata: [String: Any] = [
-            "id": id, "kind": "screen", "host": Machine.name,
+        var metadata: [String: Any] = [
+            "id": id, "kind": source == nil ? "screen" : "image-review", "host": Machine.name,
             "savedAt": ISO8601DateFormatter().string(from: Date()),
             "width": width, "height": height, "markedImage": "\(id).png",
             "notes": notes.map { n -> [String: Any] in
@@ -101,6 +101,9 @@ struct Export {
                 return note
             }
         ]
+        metadata["source"] = source.map {
+            ["file": $0.sourcePath, "host": $0.project?.host ?? Machine.name, "sha256": $0.sha256] as [String: Any]
+        } ?? NSNull()
         let data = try JSONSerialization.data(withJSONObject: metadata, options: [.prettyPrinted, .sortedKeys])
         try data.write(to: folder.appendingPathComponent("\(id).json"))
         return Export(folder: folder, id: id)
@@ -108,14 +111,15 @@ struct Export {
 }
 
 enum BotPayload {
-    static func build(exportId: String, notes: [NoteRecord], image: String) -> (title: String, json: String) {
+    static func build(exportId: String, notes: [NoteRecord], image: String, review: ReviewSource? = nil) -> (title: String, json: String) {
         let written = notes.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         let host = Machine.name
         let imageHost = image.components(separatedBy: ":").first ?? image
         var lines = [
             "The owner marked up an image on a Mac (\(host)) and wants a new thread from it.", "",
             "Annotated image: `\(image)`. Open it first. On \(imageHost) it is a local file; from any other machine copy it with `scp \(image) .`. Each numbered badge on a mark matches the note with that number; red means change this, green means keep this.",
-            "It is a screen capture from \(host).", "", "Notes:"
+            review.map { "It is a review of `\($0.sourcePath)` on \($0.project?.host ?? host) (sha256 \($0.sha256.prefix(12))…)." }
+                ?? "It is a screen capture from \(host).", "", "Notes:"
         ]
         lines += written.map { n in
             "\(n.number). \(n.text.trimmingCharacters(in: .whitespacesAndNewlines))" + (n.mark == nil ? "" : " (points at a numbered mark)")
@@ -231,6 +235,11 @@ enum Ssh {
 
     /// Runs a command on the host with `input` on stdin. Exit code 3 means the host refused the
     /// request for good; its first stderr line becomes the message.
+    /// Downloads `host:path` into `folder` as `name`.
+    static func fetch(host: String, path: String, into folder: URL, as name: String, failure: String) throws {
+        _ = try execute("/usr/bin/sftp", options + ["-b", "-", host], cwd: folder, input: "get \"\(path)\" \(name)\n", failure: failure)
+    }
+
     static func run(host: String, command: String, input: String, failure: String) throws {
         _ = try execute("/usr/bin/ssh", options + ["-T", host, command], cwd: nil, input: input, failure: failure,
                         refusedExitCode: 3)
@@ -301,9 +310,10 @@ enum Outbox {
     }
 
     @discardableResult
-    static func enqueue(_ handoff: Handoff, export: Export, notes: [NoteRecord], agent: String) throws -> Entry {
+    static func enqueue(_ handoff: Handoff, export: Export, notes: [NoteRecord], agent: String,
+                        review: ReviewSource? = nil) throws -> Entry {
         guard Handoff.known.contains(agent) else { throw DeliveryError(message: "Unknown agent \(agent).") }
-        let (title, payload) = BotPayload.build(exportId: export.id, notes: notes, image: handoff.imageLocation(export.id))
+        let (title, payload) = BotPayload.build(exportId: export.id, notes: notes, image: handoff.imageLocation(export.id), review: review)
         let entry = Entry(id: export.id, host: handoff.host, inbox: handoff.inbox, title: title, payload: payload,
                           stage: "queued", attempts: 0, lastError: nil, createdAt: Date(), sentAt: nil,
                           agent: agent, inboxCommand: agent == "bot" ? nil : handoff.inboxCommand)

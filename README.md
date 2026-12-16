@@ -37,6 +37,8 @@ If **New thread** can't finish, for example while offline, the annotation waits 
 
 `Annotate-to-Agent.exe --image "<file>"` opens a local PNG or JPEG in the editor. `Install-ImageReview.ps1` adds a shortcut that fetches the latest copy of a file from another machine over SSH each time. **Save review** uploads the marked PNG and JSON to a review folder on that machine. It also adds **Send to → Open in Annotate** in File Explorer.
 
+On the Mac, **Review image…** in the menu bar menu opens a local PNG or JPEG (so does Finder's **Open With → Annotate-to-Agent**). `mac/install-image-review.sh NAME HOST SOURCE_PATH REVIEW_FOLDER` adds a **Review NAME** item that fetches the latest copy over SSH; **Save review** uploads to the review folder, as on Windows.
+
 ## Install
 
 Packages are built from source for now. On Windows with the .NET 10 SDK, run `scripts\Publish.ps1`. Add `-Runtime win-arm64` for an ARM-based PC; the default is x64. It writes a self-contained ZIP to `artifacts`, so the .NET desktop runtime is included.
@@ -49,7 +51,7 @@ Packages are built from source for now. On Windows with the .NET 10 SDK, run `sc
 
 ## macOS
 
-`mac/` is a native port for the Mac: a menu bar app with the same freeze, mark, note and **New thread** flow, drawn with the mouse, trackpad or a pen tablet. **Control-Option-Command-A** freezes the screen under the pointer. Notes can be typed or dictated (press fn twice). Build and install it with `mac/build-app.sh` (Xcode with Swift 6); it starts at login. Settings live in `~/Library/Application Support/AnnotateToAgent/settings.json`, with the same keys as on Windows. The first capture asks for Screen Recording permission, and so does the first capture after each rebuild, because the app is signed ad hoc. `Annotate-to-Agent --send-test dots --dry` checks the settings and payload without sending.
+`mac/` is a native port for the Mac: a menu bar app with the same freeze, mark, note, **✋ Move**, **Copy**, **New thread** and image review flow, drawn with the mouse, trackpad or a pen tablet. It saves a draft as you work and offers **Recover annotation** the next time you annotate after an unexpected exit, as on Windows. **Control-Option-Command-A** freezes the screen under the pointer. Notes can be typed or dictated (press fn twice). Build and install it with `mac/build-app.sh` (Xcode with Swift 6); it starts at login. Settings live in `~/Library/Application Support/AnnotateToAgent/settings.json`, with the same keys as on Windows. The first capture asks for Screen Recording permission, and so does the first capture after each rebuild, because the app is signed ad hoc. `Annotate-to-Agent --send-test dots --dry` checks the settings and payload without sending, and `--draft-test` checks drafts, Move and image review headlessly.
 
 ## Develop and test
 
