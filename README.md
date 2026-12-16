@@ -13,7 +13,7 @@ For plain pointing and typing, Grok Bot's Point and Chat already covers it: pres
 - **Numbered notes tied to marks.** Each note is linked to the mark drawn just before it, with a matching badge and a dashed leader line.
 - **Dictation, typing or handwriting.** Notes can be filled by voice, the keyboard or the touch keyboard's handwriting panel.
 - **Copy.** Puts the marked image, with the notes drawn on it, on the clipboard as PNG and bitmap.
-- **New thread.** Sends the marked image and the notes to @bot, which starts a new thread from them. If the send can't finish, the annotation waits on the PC and retries by itself, without ever making two threads.
+- **New thread.** Sends the marked image and the notes to @bot or to Dots, ChatGPT's always-on agent, which starts a new thread from them. If the send can't finish, the annotation waits on the PC and retries by itself, without ever making two threads.
 - **Review a result image.** Opens a local PNG or JPEG in the same editor, so a result can be marked and sent back the same way.
 
 ## How to use it
@@ -24,7 +24,7 @@ For plain pointing and typing, Grok Bot's Point and Chat already covers it: pres
    - **Speak.** Single-click the pen's top button to start a dictation tool such as Wispr Flow, if the button is set up that way. It types into the note.
    - **Type**, or tap **✎** to open the touch keyboard with its handwriting panel.
 4. **Move notes.** Drag a note by its grip (⠿⠿⠿ at the top of the box). To move a note from anywhere on it, tap **✋ Move**, then drag the note. The pen goes back to drawing as soon as the note lands. Tapping **✋ Move** again, any colour or **Esc** also returns to drawing. Remove a note with **✕**.
-5. **Finish.** **Copy** puts the marked image on the clipboard, ready to paste into any agent. **New thread** sends it to @bot. **Esc** or **✕** closes, after asking before it throws away unsaved marks.
+5. **Finish.** **Copy** puts the marked image on the clipboard, ready to paste into any agent. **New thread** sends it to @bot, or to Dots: tap the **@bot** button beside it to switch to **@dots**. **Esc** or **✕** closes, after asking before it throws away unsaved marks.
 
 Every export keeps a local copy in `%LOCALAPPDATA%\AnnotateToAgent\exports\<id>\`. The notes JSON records each note's number, text, colour, box position and the bounding box of its mark, all in image pixels.
 
@@ -42,7 +42,11 @@ Packages are built from source for now. On Windows with the .NET 10 SDK, run `sc
 2. Run `powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-Shortcuts.ps1 -StartAtSignIn` from that folder. It adds a Start entry and starts the tray app at sign-in. Leave out `-StartAtSignIn` to start it yourself.
 3. Run `powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-PenButton.ps1`. It maps the pen's top-button double-click to the app, backs up the previous pen settings and leaves single click alone. The mapping can also be set under **Settings → Bluetooth & devices → Pen & Windows Ink → Pen shortcuts**.
 
-**Copy** works without any further setup. **New thread** needs the @bot webhook configured on the PC and a storage host the PC can reach over SSH. See [INSTALL-SURFACE.md](INSTALL-SURFACE.md) for the full steps and [docs/bot-intake-annotation.md](docs/bot-intake-annotation.md) for what the bot's intake needs to understand.
+**Copy** works without any further setup. **New thread** needs the @bot webhook configured on the PC and a storage host the PC can reach over SSH. See [INSTALL-SURFACE.md](INSTALL-SURFACE.md) for the full steps and [docs/bot-intake-annotation.md](docs/bot-intake-annotation.md) for what the bot's intake needs to understand. [docs/agent-inbox.md](docs/agent-inbox.md) sets up Dots, including `@dots` in T3 Code threads.
+
+## macOS
+
+`mac/` is a native port for the Mac: a menu bar app with the same freeze, mark, note and **New thread** flow, drawn with the mouse, trackpad or a pen tablet. **Control-Option-Command-A** freezes the screen under the pointer. Notes can be typed or dictated (press fn twice). Build and install it with `mac/build-app.sh` (Xcode with Swift 6); it starts at login. Settings live in `~/Library/Application Support/AnnotateToAgent/settings.json`, with the same keys as on Windows. The first capture asks for Screen Recording permission, and so does the first capture after each rebuild, because the app is signed ad hoc. `Annotate-to-Agent --send-test dots --dry` checks the settings and payload without sending.
 
 ## Develop and test
 

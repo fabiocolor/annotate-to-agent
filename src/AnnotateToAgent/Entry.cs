@@ -100,11 +100,11 @@ internal static class Entry
                 var (sent, failed) = await Outbox.SendPending();
                 if (sent > 0)
                     tray.ShowBalloonTip(4000, "Annotate-to-Agent",
-                        sent == 1 ? "Sent a saved annotation to @bot." : $"Sent {sent} saved annotations to @bot.",
+                        sent == 1 ? "Sent a saved annotation." : $"Sent {sent} saved annotations.",
                         Forms.ToolTipIcon.Info);
                 if (failed > 0)
                     tray.ShowBalloonTip(6000, "Annotate-to-Agent",
-                        "@bot refused a saved annotation. It is still in the exports folder.", Forms.ToolTipIcon.Warning);
+                        "A saved annotation was refused. It is still in the exports folder.", Forms.ToolTipIcon.Warning);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DeliveryException) { }
             finally { flushing = false; }

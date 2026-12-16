@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""agent-wake-mail AGENT < {"subject": ..., "body": ...}
+
+Runs on a host that can send mail as the owner. Emails one hand-off to AGENT's own inbox
+address, for agents that wake on email but cannot subscribe to T3 Code's MCP events.
+agent-inbox on the T3 Code host calls it over SSH (see docs/agent-inbox.md).
+
+~/.config/agent-wake-mail/config.json (mode 600, never committed):
+  {"from": "you@example.com", "smtpHost": "smtp.gmail.com", "smtpPort": 587,
+   "passwordFile": "~/.config/agent-wake-mail/app-password",
+   "recipients": {"dots": "your-dot@example.com"}}
+
+Only the agents listed in "recipients" can be mailed, so the caller never picks an address.
+Exit 0: sent. Exit 3: refused. Anything else: try again later.
+"""
+
+import json
+import smtplib
+import sys
+from email.message import EmailMessage
+from pathlib import Path
+
+CONFIG = Path.home() / ".config" / "agent-wake-mail" / "config.json"
+MAX_BYTES = 256 * 1024
+
+
+def stop(code, message):
+    print(message, file=sys.stderr)
+    sys.exit(code)
+
+
+def main():
+    if len(sys.argv) != 2:
+        stop(3, "Usage: agent-wake-mail AGENT < message.json")
+    try:
+        config = json.loads(CONFIG.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        stop(3, f"{CONFIG} is missing or not valid JSON.")
+    to = (config.get("recipients") or {}).get(sys.argv[1])
+    if not to:
+        stop(3, f"No address for {sys.argv[1]}.")
+    raw = sys.stdin.buffer.read(MAX_BYTES + 1)
+    if len(raw) > MAX_BYTES:
+        stop(3, "The message is too large.")
+    try:
+        message = json.loads(raw.decode("utf-8"))
+        subject, body = message["subject"], message["body"]
+        assert isinstance(subject, str) and isinstance(body, str) and subject.strip() and body.strip()
+    except (UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError, AssertionError):
+        stop(3, "The message needs a subject and a body.")
+    password = Path(config["passwordFile"]).expanduser().read_text(encoding="utf-8").strip()
+
+    mail = EmailMessage()
+    mail["From"] = config["from"]
+    mail["To"] = to
+    mail["Subject"] = " ".join(subject.split())[:200]
+    mail["X-Agent-Handoff"] = "agent-inbox"
+    mail.set_content(body)
+    try:
+        with smtplib.SMTP(config.get("smtpHost", "smtp.gmail.com"), int(config.get("smtpPort", 587)), timeout=30) as smtp:
+            smtp.starttls()
+            smtp.login(config["from"], password)
+            smtp.send_message(mail)
+    except (OSError, smtplib.SMTPException) as error:
+        stop(1, f"Sending failed: {type(error).__name__}")
+    print("sent")
+
+
+if __name__ == "__main__":
+    main()

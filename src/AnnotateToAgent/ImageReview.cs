@@ -91,20 +91,40 @@ internal sealed record ReviewProject(string Host, string SourcePath, string Revi
         $"Saved on this PC in {export.Folder}. Tap Save review to retry sending to {Host}.");
 }
 
-/// <summary>Where the marked image is parked so whichever machine T3 Bot (@bot) picks can open it.
-/// The hand-off itself goes straight from this PC to the bot (see Outbox).</summary>
-internal sealed record Handoff(string Host, string Inbox)
+/// <summary>Where the marked image is parked, and who starts the new thread from it. @bot gets the
+/// hand-off straight from this PC (see Webhook). Dots, Duet and Muse get it through `InboxCommand` (agent-inbox) on the
+/// image host, which starts a T3 Code workflow run whose MCP event wakes the agent.</summary>
+internal sealed record Handoff(string Host, string Inbox, IReadOnlyList<string> Agents, string InboxCommand)
 {
+    internal static readonly string[] Known = ["bot", "dots", "duet", "muse"];
+    internal const string DefaultInboxCommand = "~/.local/bin/agent-inbox";
+
+    internal static string Name(string? agent) => agent switch
+    {
+        "dots" => "@dots", "duet" => "@duet", "muse" => "@muse", _ => "@bot"
+    };
+
+    internal static bool IsAgent(string? agent) => agent is not null && Known.Contains(agent);
+
+    internal static bool IsCommand(string? command) => command is not null && !command.Contains("..")
+        && Regex.IsMatch(command, @"\A(?:~/|/)?[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)*\z");
+
+    private sealed record Settings(string? Host, string? Inbox, string[]? Agents, string? InboxCommand);
+
     internal static Handoff Load()
     {
-        var defaults = new Handoff("storage-host", "/home/user/.local/share/annotate-to-agent/inbox");
+        var defaults = new Handoff("storage-host", "/home/user/.local/share/annotate-to-agent/inbox", ["bot"],
+            DefaultInboxCommand);
         var path = Path.Combine(AppPaths.Root, "settings.json");
         if (!File.Exists(path)) return defaults;
         try
         {
-            var loaded = JsonSerializer.Deserialize<Handoff>(File.ReadAllText(path),
+            var loaded = JsonSerializer.Deserialize<Settings>(File.ReadAllText(path),
                 new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-            return new Handoff(loaded?.Host ?? defaults.Host, loaded?.Inbox ?? defaults.Inbox);
+            var agents = (loaded?.Agents ?? []).Select(a => a.Trim().ToLowerInvariant()).Where(IsAgent).Distinct().ToArray();
+            return new Handoff(loaded?.Host ?? defaults.Host, loaded?.Inbox ?? defaults.Inbox,
+                agents.Length > 0 ? agents : defaults.Agents,
+                IsCommand(loaded?.InboxCommand) ? loaded!.InboxCommand! : defaults.InboxCommand);
         }
         catch (Exception ex) when (ex is JsonException or IOException) { return defaults; }
     }
@@ -227,11 +247,13 @@ internal static class Ssh
     internal static async Task Sftp(string host, string folder, string commands, string failure) =>
         await Execute("sftp.exe", ["-b", "-", host], folder, commands, failure).ConfigureAwait(false);
 
-    internal static Task<string> Run(string host, string command, string failure) =>
-        Execute("ssh.exe", ["-T", host, command], null, "", failure);
+    /// <summary>Runs a command on the host with <paramref name="input"/> on stdin. Exit code 3 means the host
+    /// refused the request for good; its first stderr line becomes the message.</summary>
+    internal static Task<string> Run(string host, string command, string input, string failure) =>
+        Execute("ssh.exe", ["-T", host, command], null, input, failure, refusedExitCode: 3);
 
     private static async Task<string> Execute(string tool, string[] arguments, string? folder, string input,
-        string failure)
+        string failure, int? refusedExitCode = null)
     {
         var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "OpenSSH", tool))
         {
@@ -253,6 +275,12 @@ internal static class Ssh
                 await process.StandardInput.WriteAsync(input.AsMemory(), timeout.Token).ConfigureAwait(false);
                 process.StandardInput.Close();
                 await Task.WhenAll(output, errors, process.WaitForExitAsync(timeout.Token)).ConfigureAwait(false);
+                if (process.ExitCode != 0 && process.ExitCode == refusedExitCode)
+                {
+                    var reason = (await errors.ConfigureAwait(false)).Split('\n', 2)[0].Trim();
+                    reason = Regex.Replace(reason, @"\p{Cc}", "");
+                    throw new DeliveryException(reason.Length is > 0 and <= 200 ? reason : failure, refused: true);
+                }
                 if (process.ExitCode != 0) throw new DeliveryException(failure);
                 return await output.ConfigureAwait(false);
             }
